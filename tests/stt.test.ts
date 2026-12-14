@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { STT_MAX_RUN_MS, STT_MAX_TRANSCRIBE_BYTES, STT_PROVIDERS, isSttProviderId, type CustomSttSettings, type SttProviderId } from "../src/core/stt.ts";
+import { STT_MAX_RUN_MS, STT_MAX_TRANSCRIBE_BYTES, STT_PROVIDERS, isSttProviderId, wrapWavPcm16, type CustomSttSettings, type SttProviderId } from "../src/core/stt.ts";
 import { customSttUsable } from "../src/core/settings.ts";
 import { customSttBindingMatches, type CustomAuthBinding } from "../src/core/custom-provider-auth.ts";
 
@@ -54,6 +54,50 @@ describe("run bounds (owner decision, 2026-12-14)", () => {
 		// duration bound's WAV must stay under the request-size bound.
 		const wavBytesAtBound = 44 + (STT_MAX_RUN_MS / 1000) * 16000 * 2;
 		assert.ok(wavBytesAtBound < STT_MAX_TRANSCRIBE_BYTES, `${wavBytesAtBound} >= ${STT_MAX_TRANSCRIBE_BYTES}`);
+	});
+});
+
+describe("wrapWavPcm16 — the batch WAV wrapper (task 4.2)", () => {
+	it("builds a 44-byte RIFF/PCM16/16 kHz/mono header around concatenated frames", () => {
+		const a = new Int16Array(3); a[0] = 1; a[1] = -2; a[2] = 3;
+		const b = new Int16Array(2); b[0] = -4; b[1] = 5;
+		const wav = wrapWavPcm16([a, b]);
+		const view = new DataView(wav.buffer);
+		const tag = (start: number) => String.fromCharCode(...wav.slice(start, start + 4));
+		assert.equal(tag(0), "RIFF");
+		assert.equal(tag(8), "WAVE");
+		assert.equal(tag(12), "fmt ");
+		assert.equal(tag(36), "data");
+		assert.equal(view.getUint32(4, true), 36 + 10, "riff size past the size field");
+		assert.equal(view.getUint32(16, true), 16, "fmt chunk length");
+		assert.equal(view.getUint16(20, true), 1, "format: PCM");
+		assert.equal(view.getUint16(22, true), 1, "channels: mono");
+		assert.equal(view.getUint32(24, true), 16000);
+		assert.equal(view.getUint32(28, true), 32000, "byte rate: 16-bit mono");
+		assert.equal(view.getUint16(32, true), 2, "block align");
+		assert.equal(view.getUint16(34, true), 16, "bits per sample");
+		assert.equal(view.getUint32(40, true), 10, "data chunk: 5 samples × 2 bytes");
+		assert.equal(wav.byteLength, 44 + 10);
+		// The payload carries the frames' own bytes, in order.
+		assert.deepEqual(Array.from(new Int16Array(wav.buffer, 44)), [1, -2, 3, -4, 5]);
+	});
+
+	it("an empty batch is a valid header-only WAV; subarray frames copy by bytes, not elements", () => {
+		const wav = wrapWavPcm16([], 44100);
+		assert.equal(wav.byteLength, 44);
+		assert.equal(new DataView(wav.buffer).getUint32(24, true), 44100, "sampleRate is a parameter");
+		assert.equal(new DataView(wav.buffer).getUint32(40, true), 0);
+		const base = new Int16Array(4); base.set([9, 8, 7, 6]);
+		const partial = wrapWavPcm16([base.subarray(1, 3)]);
+		assert.equal(partial.byteLength, 44 + 4);
+		assert.deepEqual(Array.from(new Int16Array(partial.buffer, 44)), [8, 7]);
+	});
+
+	it("a full five-minute batch of worklet frames stays under the 12 MiB upload bound", () => {
+		const frames = Array.from({ length: Math.ceil(STT_MAX_RUN_MS / 128) }, () => new Int16Array(2048));
+		const wav = wrapWavPcm16(frames);
+		assert.equal(wav.byteLength, 44 + frames.length * 2048 * 2);
+		assert.ok(wav.byteLength < STT_MAX_TRANSCRIBE_BYTES, `${wav.byteLength} ≥ ${STT_MAX_TRANSCRIBE_BYTES}`);
 	});
 });
 

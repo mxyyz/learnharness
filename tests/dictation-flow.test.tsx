@@ -5,6 +5,7 @@ import { parseHTML } from "linkedom";
 import { finishDictation, useDictation, useDictationTarget, type Dictation } from "../components/dictation.tsx";
 import { notifySettingsSaved } from "../components/settings-signal.ts";
 import { useDictationLanguage } from "../components/dictation-preference.ts";
+import { useDictationStatus } from "../components/dictation-status.ts";
 import { isDictationActive, useDictationActive } from "../components/dictation-state.ts";
 import type { UserSettings } from "../src/core/index.ts";
 
@@ -12,6 +13,14 @@ function deferred<T>() {
 	let resolve!: (value: T) => void;
 	const promise = new Promise<T>((done) => { resolve = done; });
 	return { promise, resolve };
+}
+
+/** Drive one 128ms worklet frame (2048 samples at 16 kHz — the custom
+ *  batch path buffers these instead of streaming to a socket). */
+function deliver(worklet: Worklet, count: number) {
+	for (let i = 0; i < count; i++) {
+		worklet.port.onmessage?.({ data: { type: "audio", buffer: new Int16Array(2048) } });
+	}
 }
 
 class Socket extends EventTarget {
@@ -39,13 +48,23 @@ class AudioGraph {
 	audioWorklet = { addModule: async () => {} };
 	createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
 }
-class Worklet { port = {}; connect() {} disconnect() {} }
+class Worklet {
+	port: { onmessage: ((e: { data: unknown }) => void) | null } = { onmessage: null };
+	connect() {} disconnect() {}
+	static all: Worklet[] = [];
+	constructor() { Worklet.all.push(this); }
+}
 
 const globals = globalThis as Record<string, unknown>;
 let restore: (() => void) | undefined;
 let dispose: (() => Promise<void>) | undefined;
 
-async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Response>) {
+/** The custom provider's resolved status (the default keeps the Deepgram
+ *  path — every existing test's behavior — byte-for-byte). */
+const deepgramStatus = { available: true, provider: "deepgram", reason: "dictation provider: deepgram (auto)", missing: null };
+const customStatus = { available: true, provider: "custom", reason: "dictation provider: custom (auto)", missing: null };
+
+async function fixture(language: "pl" | "en" | "multi" = "pl", delayedRead?: Promise<Response>) {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 	const state = {
 		record: { version: 1, dictation: { language } } as UserSettings,
@@ -59,8 +78,16 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 		stops: 0,
 		appends: [] as string[],
 		claimed: undefined as ((text: string) => void) | undefined,
+		statusReads: 0,
+		statusRecord: deepgramStatus as unknown,
+		statusFails: false,
+		nextStatus: undefined as Promise<Response> | undefined,
+		transcribes: [] as { url: string; body: Uint8Array; signal: AbortSignal | null }[],
+		nextTranscribe: undefined as Promise<Response> | undefined,
+		transcribeFails: false,
 	};
 	Socket.all = [];
+	Worklet.all = [];
 	const previous = new Map<string, PropertyDescriptor | undefined>();
 	for (const [key, value] of Object.entries({
 		React, window: dom.window, document: dom.document, CustomEvent: dom.window.CustomEvent,
@@ -73,6 +100,18 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 		IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async (url: string, init?: RequestInit) => {
 			if (url === "/api/stt/token") return Response.json({ token: "test-token" });
+			if (url === "/api/stt/status") {
+				state.statusReads++;
+				if (state.nextStatus) { const response = state.nextStatus; state.nextStatus = undefined; return response; }
+				return state.statusFails ? Response.json({}, { status: 500 }) : Response.json(state.statusRecord);
+			}
+			if (url.startsWith("/api/stt/transcribe")) {
+				const body = init?.body;
+				assert.ok(body instanceof Uint8Array, "the batch POST carries the WAV bytes");
+				state.transcribes.push({ url, body, signal: init?.signal ?? null });
+				if (state.nextTranscribe) { const response = state.nextTranscribe; state.nextTranscribe = undefined; return response; }
+				return state.transcribeFails ? Response.json({ message: "The transcription endpoint failed (502)." }, { status: 502 }) : Response.json({ text: "transcribed" });
+			}
 			if (url === "/api/settings") {
 				state.reads++;
 				if (state.nextRead) { const response = state.nextRead; state.nextRead = undefined; return response; }
@@ -97,11 +136,13 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 	const { createRoot } = await import("react-dom/client");
 	let latest!: Dictation;
 	let setting!: ReturnType<typeof useDictationLanguage>;
+	let status!: ReturnType<typeof useDictationStatus>;
 	function Harness() {
 		const claimed = state.claimed;
 		useDictationTarget(React.useCallback((text: string) => claimed?.(text), [claimed]), !!claimed);
 		latest = useDictation({ append: (text) => state.appends.push(text) });
 		setting = useDictationLanguage();
+		status = useDictationStatus();
 		state.active = useDictationActive();
 		return null;
 	}
@@ -110,8 +151,9 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 	const mount = async () => {
 		await act(async () => { root.render(<Harness />); });
 		// Each fixture is a new server record. Explicitly invalidate a prior
-		// fixture's window-lifetime cache, but do not refetch on remounts.
-		if (firstMount && setting.language !== undefined) {
+		// fixture's window-lifetime caches (language + provider status), but
+		// do not refetch on remounts.
+		if (firstMount && (setting.language !== undefined || status.status !== null)) {
 			await act(async () => { notifySettingsSaved("dictation"); });
 		}
 		firstMount = false;
@@ -121,6 +163,7 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 		state,
 		get dictation() { return latest; },
 		get setting() { return setting; },
+		get status() { return status; },
 		mount,
 		unmount: () => dispose!(),
 		remount: async () => {
@@ -373,4 +416,192 @@ test("microphone permission resolving after unmount immediately stops the late s
 	assert.equal(f.state.stops, 1);
 	assert.equal(Socket.all.length, 0);
 	assert.equal(isDictationActive(), false);
+});
+
+// ─── the custom endpoint's batch transport (custom STT endpoint change) ──────
+
+test("the custom endpoint batches: no socket, frames buffer, stop POSTs once and delivers", async () => {
+	const f = await fixture();
+	f.state.statusRecord = customStatus;
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	assert.equal(f.state.captures, 1);
+	assert.equal(Socket.all.length, 0, "the batch transport never opens a Deepgram socket");
+	assert.equal(f.dictation.phase, "recording", "no handshake to wait for");
+	assert.equal(f.state.active, true);
+	const worklet = Worklet.all[0]!;
+	await act(async () => deliver(worklet, 3));
+	assert.equal(f.state.transcribes.length, 0, "under the bound, nothing POSTs yet");
+	assert.deepEqual(f.state.appends, [], "nothing textual renders while recording (deferred, owner round 2)");
+	const pending = deferred<Response>();
+	f.state.nextTranscribe = pending.promise;
+	await act(async () => { f.dictation.stop(); });
+	assert.equal(f.dictation.phase, "stopping", "the run stays open until the transcript lands");
+	assert.equal(f.state.transcribes.length, 1);
+	const [batch] = f.state.transcribes;
+	assert.equal(batch!.url, "/api/stt/transcribe?language=pl", "the run's starting language rides the query");
+	assert.equal(batch!.body.byteLength, 44 + 3 * 2048 * 2, "a 44-byte header around the buffered frames");
+	assert.equal(String.fromCharCode(batch!.body[0]!, batch!.body[1]!, batch!.body[2]!, batch!.body[3]!), "RIFF");
+	assert.deepEqual(f.state.appends, [], "not delivered yet");
+	await act(async () => { pending.resolve(Response.json({ text: "transcribed" })); });
+	await act(async () => {});
+	assert.deepEqual(f.state.appends, ["transcribed"]);
+	assert.equal(f.dictation.phase, "idle");
+	assert.equal(f.state.active, false);
+	assert.equal(f.state.stops, 1, "the mic died before the POST (dictate pattern)");
+});
+
+test("the five-minute bound rolls the batch: the completed batch transcribes while recording continues", async () => {
+	const f = await fixture();
+	f.state.statusRecord = customStatus;
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	const worklet = Worklet.all[0]!;
+	await act(async () => deliver(worklet, 2344)); // 2344 × 2048 samples = exactly the 5-min bound → roll
+	await act(async () => {});
+	assert.equal(f.state.transcribes.length, 1, "the completed batch POSTs while the run stays live");
+	assert.equal(f.dictation.phase, "recording");
+	await act(async () => deliver(worklet, 100));
+	await act(async () => {});
+	assert.equal(f.state.transcribes.length, 1, "the next batch keeps buffering until its own bound");
+	await act(async () => { f.dictation.stop(); });
+	await act(async () => {});
+	assert.equal(f.state.transcribes.length, 2, "the remainder joins the chain after the roll");
+	const [first, final] = f.state.transcribes;
+	assert.equal(first!.body.byteLength, 44 + 2344 * 2048 * 2);
+	assert.equal(final!.body.byteLength, 44 + 100 * 2048 * 2);
+	assert.deepEqual(f.state.appends, ["transcribed transcribed"], "batches join in speech order, flushed once");
+	assert.equal(f.dictation.phase, "idle");
+});
+
+test("the multilingual preference omits the language query — auto-detect", async () => {
+	const f = await fixture("multi");
+	f.state.statusRecord = customStatus;
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	await act(async () => deliver(Worklet.all[0]!, 1));
+	await act(async () => { f.dictation.stop(); });
+	await act(async () => {});
+	assert.equal(f.state.transcribes[0]!.url, "/api/stt/transcribe", "no language query: auto-detect upstream");
+	assert.deepEqual(f.state.appends, ["transcribed"]);
+});
+
+test("a failed transcription ends the run honestly — nothing delivered, the reason shown", async () => {
+	const f = await fixture();
+	f.state.statusRecord = customStatus;
+	f.state.transcribeFails = true;
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	await act(async () => deliver(Worklet.all[0]!, 2));
+	await act(async () => { f.dictation.stop(); });
+	await act(async () => {});
+	assert.match(f.dictation.error!, /The transcription endpoint failed \(502\)/);
+	assert.deepEqual(f.state.appends, [], "no silent gap: the failed batch's text never appears");
+	assert.equal(f.dictation.phase, "idle");
+});
+
+test("a response without transcript text is an honest error, never an empty append", async () => {
+	const f = await fixture();
+	f.state.statusRecord = customStatus;
+	await f.mount();
+	f.state.nextTranscribe = Promise.resolve(Response.json({}));
+	await act(async () => { f.dictation.toggle(); });
+	await act(async () => deliver(Worklet.all[0]!, 1));
+	await act(async () => { f.dictation.stop(); });
+	await act(async () => {});
+	assert.match(f.dictation.error!, /no transcript text/);
+	assert.deepEqual(f.state.appends, []);
+});
+
+test("a mid-run batch failure ends the run: delivered batches survive, the error explains the lost one", async () => {
+	const f = await fixture();
+	f.state.statusRecord = customStatus;
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	const worklet = Worklet.all[0]!;
+	await act(async () => deliver(worklet, 2345)); // the first roll — transcribes fine
+	f.state.transcribeFails = true;
+	await act(async () => deliver(worklet, 2345)); // the second roll — the endpoint fails
+	await act(async () => {});
+	assert.equal(f.dictation.phase, "idle", "the run ended honestly instead of silently dropping the batch");
+	assert.match(f.dictation.error!, /The transcription endpoint failed \(502\)/);
+	assert.deepEqual(f.state.appends, ["transcribed"], "the delivered batch survives the failed one");
+});
+
+test("submit-path finish waits for the final batch's transcript (custom)", async () => {
+	const f = await fixture();
+	f.state.statusRecord = customStatus;
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	await act(async () => deliver(Worklet.all[0]!, 2));
+	const pending = deferred<Response>();
+	f.state.nextTranscribe = pending.promise;
+	let finished = false; let done!: Promise<void>;
+	await act(async () => { done = f.dictation.finish().then(() => { finished = true; }); });
+	assert.equal(f.dictation.phase, "stopping");
+	assert.equal(finished, false, "finish resolves only after delivery");
+	await act(async () => { pending.resolve(Response.json({ text: "final words" })); });
+	await act(async () => { await done; });
+	assert.equal(finished, true);
+	assert.deepEqual(f.state.appends, ["final words"]);
+	assert.equal(f.dictation.phase, "idle");
+});
+
+test("cancel during the in-flight transcription aborts the POST and rejects finish", async () => {
+	const f = await fixture();
+	f.state.statusRecord = customStatus;
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	await act(async () => deliver(Worklet.all[0]!, 2));
+	const pending = deferred<Response>();
+	f.state.nextTranscribe = pending.promise;
+	await act(async () => { f.dictation.stop(); });
+	assert.equal(f.dictation.phase, "stopping");
+	let rejected: unknown; let done!: Promise<void>;
+	await act(async () => { done = f.dictation.finish().catch((error: unknown) => { rejected = error; }); });
+	await act(async () => { f.dictation.cancel(); });
+	await act(async () => { await done; });
+	assert.ok(rejected instanceof Error, "cancel rejects the waiting submit");
+	assert.equal((rejected as Error).name, "AbortError");
+	assert.equal(f.state.transcribes.length, 1);
+	assert.ok(f.state.transcribes[0]!.signal?.aborted, "the in-flight POST is aborted");
+	assert.deepEqual(f.state.appends, []);
+	assert.equal(f.dictation.phase, "idle");
+	await act(async () => { pending.resolve(Response.json({ text: "late" })); });
+	await act(async () => {});
+	assert.deepEqual(f.state.appends, [], "a settling batch can never outlive its run");
+});
+
+test("an unconfigured provider refuses the start honestly — no mic, no socket, no POST", async () => {
+	const f = await fixture();
+	f.state.statusRecord = { available: false, provider: null, reason: "no dictation provider configured — add a Deepgram API key or a custom transcription endpoint in Settings → Providers → Dictation", missing: "deepgram-key" };
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	assert.equal(f.dictation.error, "Dictation needs a Deepgram key");
+	assert.equal(f.state.captures, 0, "the mic never opens for an unavailable provider");
+	assert.equal(Socket.all.length, 0);
+	assert.equal(f.state.transcribes.length, 0);
+	assert.equal(f.dictation.phase, "idle");
+});
+
+test("a configured-but-unkeyed endpoint shows its own honest line", async () => {
+	const f = await fixture();
+	f.state.statusRecord = { available: false, provider: null, reason: "custom transcription endpoint is configured for an API key but none is bound to it — add the key or switch to keyless in Settings → Providers → Dictation", missing: "endpoint-key" };
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	assert.equal(f.dictation.error, "The dictation endpoint needs its API key");
+	assert.equal(f.state.captures, 0);
+	assert.equal(f.state.transcribes.length, 0);
+});
+
+test("a failed status read gates capture like the language read does", async () => {
+	const f = await fixture(); await f.mount();
+	f.state.statusFails = true;
+	await act(async () => { notifySettingsSaved("dictation"); }); // drop the confirmed cache
+	await act(async () => { f.dictation.toggle(); });
+	assert.match(f.dictation.error!, /Could not load dictation status/);
+	assert.equal(f.state.captures, 0);
+	assert.equal(Socket.all.length, 0);
+	assert.equal(f.state.transcribes.length, 0);
+	assert.equal(f.dictation.phase, "idle");
 });

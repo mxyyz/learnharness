@@ -20,11 +20,11 @@
 
 ## 4. Renderer batch transport
 
-- [ ] 4.1 In `components/dictation.tsx`, resolve the provider before start via the status route (cached like the dictation language) and branch `useDictation`: custom runs buffer worklet frames instead of opening a socket, keeping the optimistic meter, recording-owner, phase, and destination machinery unchanged; verify the dictation flow tests pass with a fake Deepgram socket unchanged
-- [ ] 4.2 Implement the WAV wrapper (44-byte RIFF/PCM16/16 kHz/mono header + concatenated Int16 frames) as a pure exported helper and verify a unit test builds a WAV from synthetic frames with correct header fields and byte length
-- [ ] 4.3 Wire stop/finish/cancel for the custom path: stop POSTs once via `AbortController`, parses `text` into the finals buffer, then runs the existing cleanup/flush/waiter path; cancel aborts the in-flight POST and discards; submit-path `finish()` resolves only after delivery or rejects on cancel; verify dictation flow tests with a fake fetch cover success, endpoint error, cancel-during-flight, and finish-awaits-delivery
-- [ ] 4.4 Make the idle keyless/error line provider-aware (Deepgram-key-missing links the existing key row; endpoint-unconfigured links the Dictation endpoint editor) and verify the deep-link behavior in the picker/flow tests
-- [ ] 4.5 Enforce the buffered-run duration bound in the renderer (stop accepting audio past the bound, inform the user) and verify a flow test drives a run past the bound
+- [x] 4.1 In `components/dictation.tsx`, resolve the provider before start via the status route (cached like the dictation language) and branch `useDictation`: custom runs buffer worklet frames instead of opening a socket, keeping the optimistic meter, recording-owner, phase, and destination machinery unchanged; verify the dictation flow tests pass with a fake Deepgram socket unchanged
+- [x] 4.2 Implement the WAV wrapper (44-byte RIFF/PCM16/16 kHz/mono header + concatenated Int16 frames) as a pure exported helper and verify a unit test builds a WAV from synthetic frames with correct header fields and byte length
+- [x] 4.3 Wire stop/finish/cancel for the custom path: stop POSTs once via `AbortController`, parses `text` into the finals buffer, then runs the existing cleanup/flush/waiter path; cancel aborts the in-flight POST and discards; submit-path `finish()` resolves only after delivery or rejects on cancel; verify dictation flow tests with a fake fetch cover success, endpoint error, cancel-during-flight, and finish-awaits-delivery
+- [x] 4.4 Make the idle keyless/error line provider-aware (Deepgram-key-missing links the existing key row; endpoint-unconfigured links the Dictation endpoint editor) and verify the deep-link behavior in the picker/flow tests (the status route carries a machine-readable `missing` kind — no reason-text pattern matching)
+- [x] 4.5 Enforce the buffered-run duration bound in the renderer: at `STT_MAX_RUN_MS` the batch ROLLS (owner decision, 2026-12-14) — the completed batch is transcribed while recording continues into the next one, and stop transcribes the final partial batch; batches POST strictly in speech order; verify a flow test drives a run past the bound
 
 ## 5. Settings UI
 

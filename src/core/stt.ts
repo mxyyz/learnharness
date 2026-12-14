@@ -66,6 +66,47 @@ export interface SttStatus {
 	provider: SttProviderId | null;
 	/** The one-line reason for the state (status text for the UI). */
 	reason: string;
+	/** The machine-readable missing prerequisite behind the reason
+	 *  (task 4.4): the idle control deep-links by kind — "deepgram-key" →
+	 *  the Deepgram key row, "endpoint"/"endpoint-key" → the Dictation
+	 *  endpoint editor. null = nothing actionable missing. */
+	missing: SttMissingKind | null;
+}
+
+/** The actionable missing piece kinds (never key material, never prose). */
+export type SttMissingKind = "deepgram-key" | "endpoint" | "endpoint-key";
+
+/** Wrap 16-bit little-endian mono PCM frames (the worklet's linear16 output,
+ *  transferred zero-copy) in the minimal 44-byte RIFF/WAVE header — one
+ *  dictation transcription batch, ready for POST /api/stt/transcribe.
+ *  Pure (task 4.2). Frame byte order is preserved as captured — the same
+ *  bytes the Deepgram socket path sends raw — so the header is the only
+ *  transformation. An empty batch is a valid header-only WAV. */
+export function wrapWavPcm16(frames: readonly Int16Array[], sampleRate = 16000): Uint8Array<ArrayBuffer> {
+	let samples = 0;
+	for (const frame of frames) samples += frame.length;
+	const dataBytes = samples * 2;
+	const out = new Uint8Array(44 + dataBytes);
+	const view = new DataView(out.buffer);
+	out.set([0x52, 0x49, 0x46, 0x46], 0); // "RIFF"
+	view.setUint32(4, 36 + dataBytes, true); // riff size past this field
+	out.set([0x57, 0x41, 0x56, 0x45], 8); // "WAVE"
+	out.set([0x66, 0x6d, 0x74, 0x20], 12); // "fmt "
+	view.setUint32(16, 16, true); // fmt chunk length
+	view.setUint16(20, 1, true); // format: PCM
+	view.setUint16(22, 1, true); // channels: mono
+	view.setUint32(24, sampleRate, true);
+	view.setUint32(28, sampleRate * 2, true); // byte rate: 16-bit mono
+	view.setUint16(32, 2, true); // block align
+	view.setUint16(34, 16, true); // bits per sample
+	out.set([0x64, 0x61, 0x74, 0x61], 36); // "data"
+	view.setUint32(40, dataBytes, true);
+	let offset = 44;
+	for (const frame of frames) {
+		out.set(new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength), offset);
+		offset += frame.byteLength;
+	}
+	return out;
 }
 
 /** One custom-provider dictation run's bounds (owner decision, 2026-12-14):

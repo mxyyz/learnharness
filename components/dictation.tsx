@@ -4,8 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2Icon, MicIcon } from "lucide-react";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { Hint } from "@/components/ui/hint";
-import { deepgramListenUrl, type DictationLanguage } from "@/src/core";
+import { STT_MAX_RUN_MS, deepgramListenUrl, wrapWavPcm16, type DictationLanguage, type SttProviderId, type SttStatus } from "@/src/core";
 import { useDictationLanguage } from "@/components/dictation-preference";
+import { useDictationStatus } from "@/components/dictation-status";
 import { setDictationActive } from "@/components/dictation-state";
 import { dispatchFocusedPluginShortcut } from "@/components/plugin-input-focus";
 export { isDictationActive } from "@/components/dictation-state";
@@ -108,9 +109,24 @@ export const DEEPGRAM_KEY_ID = "DEEPGRAM_API_KEY";
  * the token route's raw 503 message is dev-speak ("add it to auth.json
  * (desktop) or .env.local (dev)") — the surface says the short truth
  * instead. Exported for pins; the errored idle button's click recognizes
- * it and deep-links Settings → Keys → the Deepgram row. */
+ * it and deep-links Settings → Keys → the Deepgram row. The custom
+ * endpoint's unavailability lines follow the same discipline (task 4.4)
+ * and deep-link the Dictation endpoint editor instead. */
 export const DICTATION_KEYLESS = "Dictation needs a Deepgram key";
 export const DICTATION_ACTIVE_ELSEWHERE = "Dictation is active elsewhere";
+export const DICTATION_ENDPOINT_MISSING = "Dictation needs an endpoint";
+export const DICTATION_ENDPOINT_KEY = "The dictation endpoint needs its API key";
+/** The Keys-section deep-link target for the Dictation endpoint editor —
+ * the synthetic row id the settings surface unfolds on arrival (task 5.1). */
+export const DICTATION_ENDPOINT_ROW = "dictation-endpoint";
+
+/** Map the status route's machine-readable missing kind to the client line
+ *  (the route's reason is server-authored prose, not a UI label). */
+function missingLine(missing: SttStatus["missing"]): string {
+	if (missing === "endpoint") return DICTATION_ENDPOINT_MISSING;
+	if (missing === "endpoint-key") return DICTATION_ENDPOINT_KEY;
+	return DICTATION_KEYLESS;
+}
 
 // Mounted controllers do not claim capture. Only start() acquires the single
 // window-wide owner, synchronously, before settings/mic/token awaits.
@@ -346,6 +362,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 	const primary = destination === "primary";
 	const owner = useRef(Symbol("dictation")).current;
 	const { getLanguage } = useDictationLanguage();
+	const { getStatus } = useDictationStatus();
 	const [phase, setPhaseState] = useState<DictationPhase>("idle");
 	const phaseRef = useRef<DictationPhase>("idle");
 	const setPhase = useCallback((next: DictationPhase) => {
@@ -382,13 +399,30 @@ export function useDictation({ append, destination = "primary", disabled = false
 	/** Frames captured before the socket is OPEN (mitigation A): flushed in
 	 *  order on open; capped at 256 frames (≈32s) with the oldest dropped;
 	 *  cleared at teardown so a dead run's audio can't leak into the next. */
-	const pendingRef = useRef<ArrayBuffer[]>([]);
+	const pendingRef = useRef<Int16Array[]>([]);
 	const genRef = useRef(0); // stale-handler guard (dictate pattern)
 	const safetyRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const reconnectsRef = useRef(0);
 	/** The deferred transcript (owner round 2): finals land here during the
 	 *  run and flush into the primary input once, at teardown. */
 	const bufferRef = useRef<string[]>([]);
+	/** The custom provider's batch buffer (task 4.1): worklet frames
+	 *  accumulate here instead of streaming to a socket. At the
+	 *  STT_MAX_RUN_MS bound the batch ROLLS (owner decision, 2026-12-14):
+	 *  the completed batch is transcribed while recording continues into
+	 *  the next one; the final partial batch is transcribed on stop.
+	 *  Cleared at teardown so a dead run's audio can't leak forward. */
+	const batchRef = useRef({ frames: [] as Int16Array[], samples: 0 });
+	/** The rolling batches' transcription chain: POSTs run strictly in
+	 *  speech order (one at a time), so the transcript joins in order no
+	 *  matter how fast the batches roll. */
+	const chainRef = useRef<Promise<void>>(Promise.resolve());
+	const abortsRef = useRef<Set<AbortController>>(new Set());
+	/** This run's provider + language — stop() needs them for the final
+	 *  batch; the run keeps its starting language even if the preference
+	 *  changes mid-run (the same rule the socket's URL obeys). */
+	const runProviderRef = useRef<SttProviderId | null>(null);
+	const runLanguageRef = useRef<DictationLanguage | undefined>(undefined);
 	/** Resolvers waiting for the run to fully end (finish(), owner
 	 *  2026-10-01): released by cleanup() — every terminal path runs it. */
 	const waitersRef = useRef<Array<{ resolve: () => void; reject: (error: unknown) => void }>>([]);
@@ -414,6 +448,11 @@ export function useDictation({ append, destination = "primary", disabled = false
 			? { error: new DOMException("Dictation transcript delivery canceled", "AbortError") }
 			: null;
 		appendPendingRef.current = false;
+		// The custom path's outstanding transcription POSTs die with the run
+		// — abort BEFORE flush, so a settling batch can never outlive its run.
+		for (const abort of abortsRef.current) abort.abort();
+		abortsRef.current.clear();
+		batchRef.current = { frames: [], samples: 0 };
 		try {
 			appended = flush(); // exactly one append, after the final transcript
 		} catch (error) {
@@ -455,7 +494,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 				if (failed) waiter.reject(failed.error);
 				else waiter.resolve();
 			}
-			if (warmNext) warmTokens.refresh();
+			if (warmNext && runProviderRef.current !== "custom") warmTokens.refresh();
 		};
 		if (appended && typeof (appended as PromiseLike<unknown>).then === "function") {
 			appendPendingRef.current = true;
@@ -464,6 +503,43 @@ export function useDictation({ append, destination = "primary", disabled = false
 			void Promise.resolve(appended).then(() => complete(null), (error: unknown) => complete({ error }));
 		} else complete(failure);
 	}, [flush, owner, setPhase]);
+
+	/** Kick one transcription batch POST — the custom provider's transport
+	 *  (tasks 4.1/4.3). The optional key stays server-side (the route holds
+	 *  it); the run's starting language rides the query ("multi" means
+	 *  auto-detect → the field is omitted upstream). Batches run strictly
+	 *  in speech order: each waits for every earlier one, so the transcript
+	 *  joins in order no matter how fast the batches roll. A failed batch
+	 *  ends the run honestly — earlier delivered batches still flush, the
+	 *  error explains the lost one; never a silent gap. */
+	const enqueueBatch = useCallback((frames: Int16Array[], gen: number, language: DictationLanguage) => {
+		const wav = wrapWavPcm16(frames);
+		const abort = new AbortController();
+		abortsRef.current.add(abort);
+		const query = language === "multi" ? "" : `?language=${encodeURIComponent(language)}`;
+		chainRef.current = chainRef.current.then(async () => {
+			try {
+				if (gen !== genRef.current) return; // the run ended — the batch is moot
+				const res = await fetch(`/api/stt/transcribe${query}`, { method: "POST", body: wav, signal: abort.signal });
+				const body = (await res.json().catch(() => null)) as { text?: unknown; message?: string } | null;
+				if (gen !== genRef.current) return;
+				if (res.ok && body && typeof body.text === "string") {
+					bufferRef.current.push(body.text); // the deferred transcript (owner round 2)
+					return;
+				}
+				throw new Error(body?.message ?? (res.ok ? "The transcription endpoint returned no transcript text." : `The transcription endpoint failed (${res.status}).`));
+			} catch (error) {
+				if (gen !== genRef.current) return; // cancel/dispose — already torn down
+				if (error instanceof DOMException && error.name === "AbortError") return;
+				setError(error instanceof Error ? error.message : "The transcription endpoint is unreachable.");
+				cleanup();
+			} finally {
+				// Registered until the POST settles — an in-flight batch is
+				// exactly what cancel() must abort (cleanup's sweep).
+				abortsRef.current.delete(abort);
+			}
+		});
+	}, [cleanup]);
 
 	/** Open the Deepgram socket and wire its messages. `gen` guards staleness. */
 	const openSocket = useCallback(
@@ -560,14 +636,37 @@ export function useDictation({ append, destination = "primary", disabled = false
 		}
 		if (gen !== genRef.current) return;
 
+		// Provider resolution before start (task 4.1): the honest
+		// unavailability never opens the mic — the same gate the language
+		// read is. The resolver's answer is the idle error's deep-link kind.
+		let status: SttStatus;
+		try {
+			status = await getStatus();
+		} catch (e) {
+			if (gen !== genRef.current) return;
+			setError(e instanceof Error ? e.message : "Dictation status unavailable");
+			cleanup();
+			return;
+		}
+		if (gen !== genRef.current) return;
+		if (!status.available || status.provider === null) {
+			setError(missingLine(status.missing));
+			cleanup();
+			return;
+		}
+		const custom = status.provider === "custom";
+		runProviderRef.current = status.provider;
+		runLanguageRef.current = language;
+
 		// Mitigation D: the warm token (pre-minted at mount / after the last
 		// run) resolves ~instantly; a cold/keyless mint surfaces below. The
 		// mic is the long pole (macOS HAL + APM init) and gates everything —
 		// the token runs concurrently with it. 127.0.0.1 is a secure
 		// context, so getUserMedia works without TLS; macOS TCC prompts on
-		// first use.
-		const tokenPromise = warmTokens.mint();
-		tokenPromise.catch(() => {}); // surfaced below; no unhandled rejection
+		// first use. The custom provider never mints (batch transport; the
+		// optional endpoint key stays server-side).
+		const tokenPromise = custom ? null : warmTokens.mint();
+		if (tokenPromise) tokenPromise.catch(() => {}); // surfaced below; no unhandled rejection
 		const micPromise = navigator.mediaDevices.getUserMedia({
 			audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
 		});
@@ -591,17 +690,32 @@ export function useDictation({ append, destination = "primary", disabled = false
 			workletRef.current = worklet;
 			worklet.port.onmessage = (e) => {
 				if (gen !== genRef.current) return;
-				const msg = e.data as { type: string; rms?: number; buffer?: ArrayBuffer };
+				const msg = e.data as { type: string; rms?: number; buffer?: Int16Array };
 				if (msg.type === "level") {
 					levelRef.current = msg.rms ?? 0; // never reset to zero (dictate pattern)
-				} else if (msg.type === "audio") {
-					const ws = wsRef.current;
-					if (ws && ws.readyState === WebSocket.OPEN) ws.send(msg.buffer!);
-					// Mitigation A: not OPEN yet (handshake or reconnect gap) —
-					// queue, capped; the open handler flushes in order.
-					else {
-						pendingRef.current.push(msg.buffer!);
-						if (pendingRef.current.length > 256) pendingRef.current.shift();
+				} else if (msg.type === "audio" && msg.buffer) {
+					if (custom) {
+						// The batch buffer (task 4.1): frames accumulate instead of
+						// streaming. At the STT_MAX_RUN_MS bound the batch ROLLS
+						// (owner, 2026-12-14): the completed batch is transcribed
+						// while recording continues into the next one — the 16 kHz
+						// worklet emits 16 samples per millisecond.
+						batchRef.current.frames.push(msg.buffer);
+						batchRef.current.samples += msg.buffer.length;
+						if (batchRef.current.samples / 16 >= STT_MAX_RUN_MS) {
+							const frames = batchRef.current.frames;
+							batchRef.current = { frames: [], samples: 0 };
+							enqueueBatch(frames, gen, language);
+						}
+					} else {
+						const ws = wsRef.current;
+						if (ws && ws.readyState === WebSocket.OPEN) ws.send(msg.buffer);
+						// Mitigation A: not OPEN yet (handshake or reconnect gap) —
+						// queue, capped; the open handler flushes in order.
+						else {
+							pendingRef.current.push(msg.buffer);
+							if (pendingRef.current.length > 256) pendingRef.current.shift();
+						}
 					}
 				}
 			};
@@ -624,9 +738,16 @@ export function useDictation({ append, destination = "primary", disabled = false
 			return;
 		}
 		if (gen !== genRef.current) return;
+		if (custom) {
+			// The batch transport (task 4.1): no handshake to wait for — the
+			// meter's optimism already covers the click, and the first frames
+			// are already buffering.
+			setPhase("recording");
+			return;
+		}
 		let token: string;
 		try {
-			token = await tokenPromise;
+			token = await tokenPromise!;
 		} catch (e) {
 			if (gen !== genRef.current) return;
 			setError(e instanceof Error ? e.message : "token unavailable");
@@ -637,7 +758,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		// Mitigation B: the handshake fires the moment the graph is live,
 		// overlapping any remaining token wait — mic-gated, never before it.
 		openSocket(gen, token, language);
-	}, [openSocket, cleanup, getLanguage, owner, primary, setPhase]);
+	}, [openSocket, enqueueBatch, cleanup, getLanguage, getStatus, owner, primary, setPhase]);
 
 	const stop = useCallback(() => {
 		const gen = genRef.current;
@@ -652,6 +773,20 @@ export function useDictation({ append, destination = "primary", disabled = false
 		sourceRef.current = null;
 		workletRef.current?.disconnect();
 		workletRef.current = null;
+
+		if (runProviderRef.current === "custom") {
+			// The batch transport (task 4.3): the final partial batch joins the
+			// rolling chain — delivery order holds (a mid-run batch still in
+			// flight finishes first). The run ends only after the transcript
+			// lands; finish()'s waiters ride cleanup().
+			const batch = batchRef.current;
+			batchRef.current = { frames: [], samples: 0 };
+			if (batch.frames.length > 0) enqueueBatch(batch.frames, gen, runLanguageRef.current ?? "multi");
+			void chainRef.current.then(() => {
+				if (gen === genRef.current) cleanup();
+			});
+			return;
+		}
 
 		const ws = wsRef.current;
 		if (ws && ws.readyState === WebSocket.OPEN) {
@@ -669,7 +804,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		} else {
 			cleanup();
 		}
-	}, [cleanup, setPhase]);
+	}, [enqueueBatch, cleanup, setPhase]);
 
 	const cancel = useCallback(() => {
 		if (phaseRef.current === "idle") return;
@@ -677,6 +812,9 @@ export function useDictation({ append, destination = "primary", disabled = false
 		// buffer makes that flush a no-op. Also kills a "stopping" run: the
 		// flush already underway is abandoned (its timer is cleared inside).
 		bufferRef.current = [];
+		// An outstanding transcription POST rejects finish()'s waiters — the
+		// same AbortError discipline as cancel-during-flush (task 4.3).
+		if (abortsRef.current.size > 0) appendPendingRef.current = true;
 		cleanup();
 	}, [cleanup]);
 
@@ -761,9 +899,12 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 	const { open: openSettings } = useSettingsDialog();
 	/** The keyless click (zero-keys wave, owner dictation trio): the errored
 	 *  idle button deep-links Settings → Keys → the Deepgram row and clears
-	 *  the error — the surface is clean when the user returns. Any other
-	 *  error keeps the old behavior (click = retry, which clears). */
+	 *  the error — the surface is clean when the user returns. The custom
+	 *  endpoint's unavailability deep-links the Dictation endpoint editor
+	 *  (task 4.4). Any other error keeps the old behavior (click = retry,
+	 *  which clears). */
 	const keyless = error === DICTATION_KEYLESS;
+	const endpointMissing = error === DICTATION_ENDPOINT_MISSING || error === DICTATION_ENDPOINT_KEY;
 	const [levels, setLevels] = useState<number[]>(() => new Array(METER_CELLS).fill(0));
 	/** Adaptive cell count (owner round 2): derived from the meter's
 	 *  measured width — narrow rows show fewer bars instead of
@@ -819,6 +960,9 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 						if (keyless) {
 							clearError();
 							openSettings("keys", DEEPGRAM_KEY_ID);
+						} else if (endpointMissing) {
+							clearError();
+							openSettings("keys", DICTATION_ENDPOINT_ROW);
 						} else {
 							toggle();
 						}

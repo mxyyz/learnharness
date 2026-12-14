@@ -49,7 +49,8 @@ Alternatives rejected: a curated key row in the Dictation group (simpler, but un
 The worklet already emits exactly the needed payload; the renderer concatenates the run's Int16 frames and prepends a minimal WAV header at stop. Rationale: OpenAI-compat transcriptions expect a `file` with a container format; WAV adds a constant 44 bytes and no encoding dependency (no opus/webm encoder in the worklet path). The header construction is pure and unit-testable.
 
 ### D6: Bounds
-Run buffer and upload are capped: a duration bound on the buffered run (renderer stops accepting audio into the buffer past it, tells the user) and a request-size bound on the proxy route (refuse with an honest error). Owner-picked values (2026-12-14): **5 minutes** for the buffered run and **12 MiB** for the proxy request size.
+Run buffer and upload are capped: a duration bound on the buffered run and a request-size bound on the proxy route (refuse with an honest error). Owner-picked values (2026-12-14): **5 minutes** for the buffered run and **12 MiB** for the proxy request size.
+**Renderer semantics (owner decision, 2026-12-14 — supersedes the original "stop accepting audio" wording):** the 5-minute bound ROLLS batches — the completed 5-minute batch is transcribed while recording continues into the next one, and stop transcribes the final partial batch. The user is never told to stop; a long run simply delivers in order. The transcript joins batch-by-batch in speech order (each POST waits for every earlier one), and a failed batch ends the run honestly — earlier delivered batches still flush, the error explains the lost one. The proxy route's 12 MiB cap stays as the per-request guard (the 5-minute WAV ~9.6 MB sits under it).
 
 ## Risks / Trade-offs
 
@@ -72,3 +73,5 @@ All resolved at implementation time (owner decisions, 2026-12-14):
 - The Dictation endpoint editor: a **slim purpose-built inline editor** in the Providers → Dictation group, reusing the chat custom provider's validation rules and key re-consent semantics verbatim; the heavyweight `CustomEndpointEditor` (models/overrides machinery) stays untouched.
 - The provider status row lives only in the Providers → Dictation group, per the approved task list (the Agent section keeps the search-engine pin only).
 - The `prompt` form field: send nothing initially; revisit only if a real model demonstrably prefixes commentary.
+- The status route carries a machine-readable `missing` kind (`"deepgram-key" | "endpoint" | "endpoint-key" | null`) alongside the human reason, so the idle control deep-links the right prerequisite without pattern-matching prose (owner decision, 2026-12-14).
+- Past the 5-minute bound, batches ROLL (owner decision, 2026-12-14): finish the current 5-minute batch, transcribe it while recording continues into the next one; the final partial batch is transcribed on stop — not "stop accepting audio" (see D6).

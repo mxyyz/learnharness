@@ -77,6 +77,7 @@ describe("resolveSttProviderFor (the auto decision: Deepgram first)", () => {
 		assert.equal(out.provider, null);
 		assert.match(out.reason, /no dictation provider configured/i);
 		assert.match(out.reason, /Deepgram/);
+		assert.equal(out.missing, "deepgram-key", "the actionable step is the key row (task 4.4's deep-link kind)");
 	});
 
 	it("key only: Deepgram, auto", () => {
@@ -84,6 +85,7 @@ describe("resolveSttProviderFor (the auto decision: Deepgram first)", () => {
 		assert.equal(out.available, true);
 		assert.equal(out.provider, "deepgram");
 		assert.match(out.reason, /auto/);
+		assert.equal(out.missing, null);
 	});
 
 	it("endpoint only (keyless): custom, auto — a local llama.cpp server needs no key", () => {
@@ -91,12 +93,14 @@ describe("resolveSttProviderFor (the auto decision: Deepgram first)", () => {
 		assert.equal(out.available, true);
 		assert.equal(out.provider, "custom");
 		assert.match(out.reason, /auto/);
+		assert.equal(out.missing, null);
 	});
 
 	it("endpoint only with its bound key: custom, auto", () => {
 		const out = resolveSttProviderFor(undefined, false, keyed, true);
 		assert.equal(out.available, true);
 		assert.equal(out.provider, "custom");
+		assert.equal(out.missing, null);
 	});
 
 	it("both present, no pin: Deepgram first (owner decision — existing keyed users keep their behavior)", () => {
@@ -104,6 +108,7 @@ describe("resolveSttProviderFor (the auto decision: Deepgram first)", () => {
 		assert.equal(out.available, true);
 		assert.equal(out.provider, "deepgram");
 		assert.match(out.reason, /auto/);
+		assert.equal(out.missing, null);
 	});
 
 	it("the explicit deepgram pin wins when its key is present", () => {
@@ -111,6 +116,7 @@ describe("resolveSttProviderFor (the auto decision: Deepgram first)", () => {
 		assert.equal(out.available, true);
 		assert.equal(out.provider, "deepgram");
 		assert.match(out.reason, /chosen/);
+		assert.equal(out.missing, null);
 	});
 
 	it("the explicit deepgram pin does NOT silently fall back to the endpoint", () => {
@@ -120,6 +126,7 @@ describe("resolveSttProviderFor (the auto decision: Deepgram first)", () => {
 		assert.match(out.reason, /deepgram/);
 		assert.match(out.reason, /API key is missing/);
 		assert.match(out.reason, /DEEPGRAM_API_KEY/);
+		assert.equal(out.missing, "deepgram-key");
 	});
 
 	it("the explicit custom pin wins when the endpoint is configured (keyless)", () => {
@@ -127,6 +134,7 @@ describe("resolveSttProviderFor (the auto decision: Deepgram first)", () => {
 		assert.equal(out.available, true);
 		assert.equal(out.provider, "custom");
 		assert.match(out.reason, /chosen/);
+		assert.equal(out.missing, null);
 	});
 
 	it("the custom pin without an endpoint is honestly unavailable, naming where to configure it", () => {
@@ -134,6 +142,7 @@ describe("resolveSttProviderFor (the auto decision: Deepgram first)", () => {
 		assert.equal(out.available, false);
 		assert.equal(out.provider, null);
 		assert.match(out.reason, /no transcription endpoint is configured/);
+		assert.equal(out.missing, "endpoint");
 	});
 
 	it("an apiKey endpoint without its bound key never runs — pinned or auto", () => {
@@ -142,6 +151,7 @@ describe("resolveSttProviderFor (the auto decision: Deepgram first)", () => {
 			assert.equal(out.available, false, String(pin));
 			assert.equal(out.provider, null);
 			assert.match(out.reason, /API key but none is bound to it/);
+			assert.equal(out.missing, "endpoint-key");
 		}
 	});
 
@@ -155,9 +165,16 @@ describe("GET /api/stt/status — the honest availability signal", () => {
 	it("nothing configured: unavailable with the setup hint, no key material anywhere", async () => {
 		seed(undefined, { language: "pl" });
 		const body = await (await status()).json();
-		assert.deepEqual([body.available, body.provider], [false, null]);
+		assert.deepEqual([body.available, body.provider, body.missing], [false, null, "deepgram-key"]);
 		assert.match(body.reason, /no dictation provider configured/);
 		assert.ok(!JSON.stringify(body).includes("Bearer"));
+	});
+
+	it("the missing kind distinguishes the unconfigured endpoint from its missing key", async () => {
+		seed(undefined, { provider: "custom" });
+		assert.equal((await (await status()).json()).missing, "endpoint", "no endpoint configured");
+		seed(connectFixture({ baseUrl: "http://localhost:8080", authMode: "apiKey" }), { provider: "custom" });
+		assert.equal((await (await status()).json()).missing, "endpoint-key", "the endpoint exists, its key does not");
 	});
 
 	it("keyless endpoint configured: custom is live (auto)", async () => {

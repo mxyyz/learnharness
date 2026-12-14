@@ -43,26 +43,26 @@ export function resolveSttProviderFor(
 	const customLive = customConfigured && (customConfig.authMode !== "apiKey" || customKeyPresent);
 	if (pin === "deepgram") {
 		if (!deepgramKeyPresent) {
-			return { available: false, provider: null, reason: `dictation provider is set to "deepgram" but its API key is missing — set the DEEPGRAM_API_KEY key in ${DICTATION_SETTINGS}` };
+			return { available: false, provider: null, missing: "deepgram-key", reason: `dictation provider is set to "deepgram" but its API key is missing — set the DEEPGRAM_API_KEY key in ${DICTATION_SETTINGS}` };
 		}
-		return { available: true, provider: "deepgram", reason: "dictation provider: deepgram (chosen)" };
+		return { available: true, provider: "deepgram", reason: "dictation provider: deepgram (chosen)", missing: null };
 	}
 	if (pin === "custom") {
 		if (!customConfigured) {
-			return { available: false, provider: null, reason: `dictation provider is set to "custom" but no transcription endpoint is configured — set one in ${DICTATION_SETTINGS}` };
+			return { available: false, provider: null, missing: "endpoint", reason: `dictation provider is set to "custom" but no transcription endpoint is configured — set one in ${DICTATION_SETTINGS}` };
 		}
 		if (!customLive) {
-			return { available: false, provider: null, reason: `custom transcription endpoint is configured for an API key but none is bound to it — add the key or switch to keyless in ${DICTATION_SETTINGS}` };
+			return { available: false, provider: null, missing: "endpoint-key", reason: `custom transcription endpoint is configured for an API key but none is bound to it — add the key or switch to keyless in ${DICTATION_SETTINGS}` };
 		}
-		return { available: true, provider: "custom", reason: "dictation provider: custom (chosen)" };
+		return { available: true, provider: "custom", reason: "dictation provider: custom (chosen)", missing: null };
 	}
 	// Auto: Deepgram first (existing users' behavior), then the custom endpoint.
-	if (deepgramKeyPresent) return { available: true, provider: "deepgram", reason: "dictation provider: deepgram (auto)" };
-	if (customLive) return { available: true, provider: "custom", reason: "dictation provider: custom (auto)" };
+	if (deepgramKeyPresent) return { available: true, provider: "deepgram", reason: "dictation provider: deepgram (auto)", missing: null };
+	if (customLive) return { available: true, provider: "custom", reason: "dictation provider: custom (auto)", missing: null };
 	if (customConfigured) {
-		return { available: false, provider: null, reason: `custom transcription endpoint is configured for an API key but none is bound to it — add the key or switch to keyless in ${DICTATION_SETTINGS}` };
+		return { available: false, provider: null, missing: "endpoint-key", reason: `custom transcription endpoint is configured for an API key but none is bound to it — add the key or switch to keyless in ${DICTATION_SETTINGS}` };
 	}
-	return { available: false, provider: null, reason: `no dictation provider configured — add a Deepgram API key or a custom transcription endpoint in ${DICTATION_SETTINGS}` };
+	return { available: false, provider: null, missing: "deepgram-key", reason: `no dictation provider configured — add a Deepgram API key or a custom transcription endpoint in ${DICTATION_SETTINGS}` };
 }
 
 /** The live dictation provider state (the honest availability signal): reads

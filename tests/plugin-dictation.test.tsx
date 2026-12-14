@@ -63,6 +63,7 @@ async function fixture() {
 		IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async (url: string) => {
 			if (url === "/api/stt/token") return Response.json({ token: "test-token" });
+			if (url === "/api/stt/status") return Response.json({ available: true, provider: "deepgram", reason: "dictation provider: deepgram (auto)", missing: null });
 			assert.equal(url, "/api/settings");
 			return Response.json({ settings: { version: 1, dictation: { language: "en" } } });
 		},

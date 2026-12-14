@@ -13,7 +13,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { hasProviderKey, strongKeyless, ZeroKeysPill } from "../components/setup-cta.tsx";
 import type { ModelCatalogResponse } from "../src/core/index.ts";
 import { SetupKeysBody } from "../components/setup-dialog.tsx";
-import { DICTATION_KEYLESS, DEEPGRAM_KEY_ID } from "../components/dictation.tsx";
+import { DICTATION_ENDPOINT_KEY, DICTATION_ENDPOINT_MISSING, DICTATION_ENDPOINT_ROW, DICTATION_KEYLESS, DEEPGRAM_KEY_ID } from "../components/dictation.tsx";
 import type { AuthKeyStatus } from "../src/core/auth-keys.ts";
 import type { ProviderKeyInfo } from "../components/settings/keys-section.tsx";
 
@@ -118,6 +118,12 @@ describe("the dictation keyless seam (owner dictation trio)", () => {
 
 	it("the Deepgram row id matches the keys store (KeysSection openRow)", () => {
 		assert.equal(DEEPGRAM_KEY_ID, "DEEPGRAM_API_KEY");
+	});
+
+	it("the custom endpoint's honest lines and deep-link row (custom STT endpoint change, task 4.4)", () => {
+		assert.equal(DICTATION_ENDPOINT_MISSING, "Dictation needs an endpoint");
+		assert.equal(DICTATION_ENDPOINT_KEY, "The dictation endpoint needs its API key");
+		assert.equal(DICTATION_ENDPOINT_ROW, "dictation-endpoint", "the synthetic row id KeysSection unfolds");
 	});
 });
 /** A minimal catalog double — only the two halves the strong-keyless guard
