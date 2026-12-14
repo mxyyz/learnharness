@@ -1,0 +1,71 @@
+# Design
+
+## Context
+
+Dictation today is one engine (`components/dictation.tsx`, `useDictation`): an AudioWorklet (`public/worklets/pcm-capture.js`) converts mic audio to linear16 16 kHz mono Int16 frames (2048 samples ≈ 128 ms, transferred) plus per-quantum RMS levels; the renderer streams frames over a WebSocket directly to Deepgram with a token minted by `GET /api/stt/token` (key stays in auth.json, env wins); finals buffer during the run and flush once at stop (owner's deferred-transcript decision); the meter is the only live feedback. The engine also owns: one window-wide recording owner, optimistic meter from the click, queue-don't-drop pre-connection frames, reconnect-once, a 3 s close safety net, finish()-before-submit waiters, and Esc-cancel discard semantics.
+
+Two in-repo precedents shape this change:
+
+- **Search providers** (`src/core/search.ts` + `src/server/search.ts`): an engine table, "live iff key present", an optional settings pin, a pure resolver returning an honest reason, adapters composed fresh per call. Owner decisions there: no default engine, no silent fallback.
+- **Chat custom endpoint** (`docs/custom-providers.md`, `src/server/custom-provider*.ts`, `src/core/custom-provider-auth.ts`): user-supplied base URL in settings (non-secret), key in auth.json bound to URL+mode via a binding record, strict URL validation (http/https; no embedded credentials, query strings, fragments, redirects; private networks allowed), keyless for local servers, crash-consistency between the two stores (disable rather than send a key to a mismatched URL).
+
+llama.cpp's `llama-server` exposes an OpenAI-compatible `POST /v1/audio/transcriptions` (merged 2026-04, PR #21863 + reasoning-exclusion fix #21905): multipart form (`file`, `response_format=json`, optional `language`, `model`, `prompt`), JSON response carrying a `text` field. It requires an audio-capable model loaded (Qwen3-ASR, Voxtral, Ultravox, gemma-4 audio, ...); `model` is ignored in single-model mode. Its realtime `/v1/realtime?intent=transcription` WebSocket is explicitly deferred to a future change (owner decision during exploration).
+
+See proposal.md for motivation and scope.
+
+## Goals / Non-Goals
+
+**Goals:**
+- Custom STT endpoint with the smallest possible diff: reuse the worklet, the destination registry, the deferred-transcript path, and the settings/keys infrastructure.
+- Zero behavior change for existing Deepgram users (auto mode keeps Deepgram).
+- Server-side key custody identical in discipline to the existing STT token route.
+- Honest provider status before a run starts (today the renderer only learns keylessness from the token route's 503 at click time).
+
+**Non-Goals:**
+- No streaming transport for the custom provider (batch only; realtime deferred).
+- No transport abstraction refactoring of the Deepgram engine beyond the provider branch — generalize only when the realtime leg lands.
+- No live pings/probes of the endpoint at save or connect time (shape-only validation, matching the auth-key catalog's owner stance).
+- No cost meter entries for custom dictation (prices unknown, same as the chat custom endpoint).
+
+## Decisions
+
+### D1: Batch POST proxied through the app server
+`POST /api/stt/transcribe` receives the WAV from the renderer and forwards the multipart request to `<base>/v1/audio/transcriptions` with `response_format=json`, optional `Authorization: Bearer <key>`, and the pass-through `language` field. Rationale: the optional key never enters the renderer (matches `/api/stt/token`'s "renderer never holds the real key" header), works uniformly for local keyless and remote keyed endpoints, and sidesteps CORS entirely. Cost: the audio crosses the app server once — 16 kHz mono PCM is ≈32 KB/s, so a two-minute run is ≈3.8 MB; negligible locally.
+Alternatives rejected: direct renderer→endpoint POST (breaks key custody for keyed remotes; llama-server's permissive default CORS made it tempting but it violates the BYOK discipline); a WebSocket relay for realtime (out of scope this change).
+
+### D2: Provider branch inside `useDictation`, not a transport interface
+`useDictation` resolves the provider before start (fetched status, cached like the language preference). Deepgram path: existing code verbatim. Custom path: same mic acquisition, same worklet, same phases; frames append to a run-local buffer instead of a socket; at stop, wrap frames in a 44-byte RIFF/WAVE header (PCM16, 16 kHz, mono) in the renderer, POST via `AbortController` to `/api/stt/transcribe`, parse `.text` from the JSON response into the existing finals buffer, then run the existing `cleanup()`/flush/waiter machinery. Reconnect logic, warm token minting, `CloseStream`, and the 3 s safety net remain Deepgram-only (the batch path's own bound is the fetch timeout). Rationale: the deferred-transcript UX already hides streaming-vs-batch from the user, so the batch path needs no new UX concepts; a generalized `Transport` interface is speculative until the realtime leg exists.
+
+### D3: Server-side resolver mirroring search; status via `GET /api/stt/status`
+New `src/server/stt.ts`: a pure `resolveSttProviderFor(pin, deepgramKeyPresent, customConfig, customKeyPresent)` returning `{ provider, reason }` (the same honest-reason contract as `resolveSearchEngineFor`), plus a live `sttStatus()` reading settings + keys fresh. A tiny `GET /api/stt/status` route returns `{ provider, reason }` so the idle control renders the accurate prerequisite (and the keyless deep-link becomes provider-aware: Deepgram-key-missing links the key row; endpoint-unconfigured links the Dictation endpoint editor). Settings changes take effect on the next read — no restart, matching search.
+Alternative rejected: extending `/api/settings` with resolved status (couples unrelated reads; the settings record stays raw).
+
+### D4: Settings and credential shape
+`DictationSettings` grows to `{ language?, provider?, custom?: { baseUrl, authMode } }` written through the existing whole-section `PUT /api/settings/dictation`; `provider` absent = auto (Deepgram default). `authMode` is `keyless | api-key`. The optional key rides a reserved auth.json/env var (`CUSTOM_STT_API_KEY`), stored and validated exactly like `CUSTOM_OPENAI_API_KEY` — server-side, env wins, bound to the canonical URL+mode via the existing binding contract (`src/core/custom-provider-auth.ts`), with the same crash rule (a mismatch between stores disables the provider rather than sending the key to a different URL). URL validation reuses the chat custom provider's rules verbatim (http/https; reject embedded credentials, query, fragment; private networks allowed; no `/v1` appended — the app constructs the full path).
+Alternative rejected: a curated key row in the Dictation group (simpler, but unbinds the key from the URL — the chat provider deliberately binds them).
+
+### D5: WAV packaging in the renderer
+The worklet already emits exactly the needed payload; the renderer concatenates the run's Int16 frames and prepends a minimal WAV header at stop. Rationale: OpenAI-compat transcriptions expect a `file` with a container format; WAV adds a constant 44 bytes and no encoding dependency (no opus/webm encoder in the worklet path). The header construction is pure and unit-testable.
+
+### D6: Bounds
+Run buffer and upload are capped: a duration bound on the buffered run (renderer stops accepting audio into the buffer past it, tells the user) and a request-size bound on the proxy route (refuse with an honest error). Exact numbers are an open question (see below) — the mechanism, not the value, is the decision.
+
+## Risks / Trade-offs
+
+- [llama.cpp response shape drift] → The adapter reads `text` from any JSON object the endpoint returns (the wire has carried an event envelope `{type, text, usage}` and may change; PR #21905 already changed it once). Implementation verifies against the current release; the parser stays field-targeted, not shape-targeted.
+- [Audio models emit preamble/leading commentary] → #21905 excludes reasoning from the transcription response; verify with a real model at implementation. If a loaded model still prefixes output, options are a fixed `prompt` form field (supported by the endpoint) — decide with evidence, not now.
+- [Long-audio model behavior (looping on long inputs)] → llama.cpp chunks long audio itself but some models degrade; the duration bound (D6) is the user-facing guard. Document that very long utterances should be split by stopping between sentences.
+- [Transcription latency lands after stop] → Inherent to batch: the user waits for local inference after clicking Stop before text appears. The deferred-transcript UX already sets this expectation (Deepgram also had a flush wait). The stop pill shows the existing "stopping" spinner during the POST.
+- [Next.js request-size limits on the proxy route] → Bound explicitly (D6) and stream the body; validate against the desktop build's server, not just dev.
+- [Two stores (settings + auth) for endpoint state] → Inherit the chat custom provider's proven crash rules verbatim; do not invent a second mechanism.
+
+## Migration Plan
+
+Purely additive: no existing settings keys change meaning; no keyless Deepgram behavior changes (auto keeps Deepgram). Rollout is a normal app update; rollback is reverting the version — the `dictation.custom` settings and `CUSTOM_STT_API_KEY` rows simply sit unread, matching how the auth store preserves unknown vars.
+
+## Open Questions
+
+- Exact duration bound and request-size cap values (pick at implementation; mechanism decided).
+- Whether the Dictation endpoint editor reuses the chat custom-provider editor component family or a slimmer inline editor (UI composition choice; either satisfies the spec).
+- Whether the provider status row also belongs in the Agent section beside the search-engine pin, or lives only in the Providers → Dictation group (presentation-only).
+- The `prompt` form field: send nothing initially; revisit only if a real model demonstrably prefixes commentary.
