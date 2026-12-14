@@ -54,6 +54,8 @@ const mockBaseUrl = "http://localhost:8080";
  *  server's storage contract (tests/stt-endpoint.test.ts). */
 const connectRequests: { body: unknown; ifMatch: string | null }[] = [];
 let disconnectRequests = 0;
+let testRequests = 0;
+let testFailure: { status: number; message: string } | null = null;
 let configured: { baseUrl: string; authMode: "keyless" | "apiKey"; keySource: "none" | "env" | "file" } | null = null;
 let rejectSave: { status: number; error: string } | null = null;
 async function fixtureFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
@@ -83,6 +85,11 @@ async function fixtureFetch(input: string | URL | Request, init?: RequestInit): 
 			keyPresent: configured?.authMode === "apiKey",
 			keyReuseRequired: false,
 		}, { headers: { etag: '"stt-fixture"' } });
+	}
+	if (parsed.pathname === "/api/stt/transcribe" && (init?.method ?? "GET") === "POST") {
+		testRequests++;
+		if (testFailure) return Response.json({ message: testFailure.message }, { status: testFailure.status });
+		return Response.json({ text: "test-tone" });
 	}
 	if ((init?.method ?? "GET") !== "GET") return new Response(null, { status: 405 });
 	if (parsed.pathname === "/api/keys") return Response.json({ keys: [], providers: [] });
@@ -243,8 +250,62 @@ test("disconnect fires DELETE with the etag and folds the editor", async () => {
 	assert.equal(disconnectRequests, 1);
 });
 
-test("the deep-link row id opens the editor even while nothing is configured", async () => {
+test("the test button exists only for a saved endpoint and sends a silent WAV to the same proxy", async () => {
 	configured = null;
+	testRequests = 0;
+	await mountKeysSection();
+	await act(async () => { byTestid<HTMLButtonElement>("dictation-endpoint-add").click(); });
+	await waitFor(() => Boolean(host?.querySelector('[data-testid="dictation-endpoint-editor"]')), "editor opened");
+	assert.equal(host!.querySelector('[data-testid="dictation-endpoint-test"]'), null, "nothing saved — nothing to test");
+	// Connect first, reopen the editor, then test the saved endpoint.
+	await act(async () => { typeField(byTestid<HTMLInputElement>("dictation-endpoint-baseurl-input"), mockBaseUrl); });
+	await waitFor(() => !byTestid<HTMLButtonElement>("dictation-endpoint-save").disabled, "draft enables Connect");
+	await act(async () => { byTestid<HTMLButtonElement>("dictation-endpoint-save").click(); });
+	await waitFor(() => Boolean(host?.querySelector('[data-testid="dictation-endpoint-row-btn"]')) && !host?.querySelector('[data-testid="dictation-endpoint-editor"]'), "save folds the editor");
+	await act(async () => { byTestid<HTMLButtonElement>("dictation-endpoint-row-btn").click(); });
+	await waitFor(() => Boolean(host?.querySelector('[data-testid="dictation-endpoint-test"]')), "the test button appears for the saved endpoint");
+	await act(async () => { byTestid<HTMLButtonElement>("dictation-endpoint-test").click(); });
+	await waitFor(() => Boolean(host?.querySelector('[data-testid="dictation-endpoint-test-outcome"]')), "the outcome renders");
+	assert.match(byTestid("dictation-endpoint-test-outcome").textContent!, /Transcription test succeeded/);
+	assert.equal(testRequests, 1);
+});
+
+test("a failed test surfaces the endpoint's own error verbatim", async () => {
+	configured = { baseUrl: mockBaseUrl, authMode: "keyless", keySource: "none" };
+	testRequests = 0;
+	testFailure = { status: 404, message: "The transcription endpoint failed (404): {\"error\":{\"message\":\"no such route\"}}" };
+	try {
+		await mountKeysSection();
+		await act(async () => { byTestid<HTMLButtonElement>("dictation-endpoint-row-btn").click(); });
+		await waitFor(() => Boolean(host?.querySelector('[data-testid="dictation-endpoint-test"]')), "the test button appears");
+		await act(async () => { byTestid<HTMLButtonElement>("dictation-endpoint-test").click(); });
+		await waitFor(() => Boolean(host?.querySelector('[data-testid="dictation-endpoint-test-outcome"]')), "the outcome renders");
+		const outcome = byTestid("dictation-endpoint-test-outcome");
+		assert.match(outcome.textContent!, /\(404\)/);
+		assert.match(outcome.textContent!, /no such route/);
+		assert.equal(outcome.getAttribute("role"), "alert", "a failed test is announced");
+	} finally {
+		testFailure = null;
+	}
+});
+
+test("unsaved draft edits disable the test and explain why", async () => {
+	configured = { baseUrl: mockBaseUrl, authMode: "keyless", keySource: "none" };
+	testRequests = 0;
+	await mountKeysSection();
+	await act(async () => { byTestid<HTMLButtonElement>("dictation-endpoint-row-btn").click(); });
+	await waitFor(() => Boolean(host?.querySelector('[data-testid="dictation-endpoint-test"]')), "the test button appears");
+	assert.equal(byTestid<HTMLButtonElement>("dictation-endpoint-test").disabled, false);
+	await act(async () => { typeField(byTestid<HTMLInputElement>("dictation-endpoint-baseurl-input"), "http://localhost:9090"); });
+	assert.equal(byTestid<HTMLButtonElement>("dictation-endpoint-test").disabled, true, "an edited draft cannot be tested");
+	assert.match(byTestid("dictation-endpoint-test-hint").textContent!, /Save changes to test them/);
+	// Restoring the draft re-enables the test.
+	await act(async () => { typeField(byTestid<HTMLInputElement>("dictation-endpoint-baseurl-input"), mockBaseUrl); });
+	assert.equal(byTestid<HTMLButtonElement>("dictation-endpoint-test").disabled, false);
+	assert.equal(host!.querySelector('[data-testid="dictation-endpoint-test-hint"]'), null, "the hint leaves with the divergence");
+});
+
+test("the deep-link row id opens the editor even while nothing is configured", async () => {	configured = null;
 	await mountKeysSection(DICTATION_ENDPOINT_ROW);
 	await waitFor(() => Boolean(host?.querySelector('[data-testid="dictation-endpoint-editor"]')), "the editor unfolded on arrival");
 	assert.ok(byTestid<HTMLInputElement>("dictation-endpoint-baseurl-input"), "the base URL field is ready");

@@ -110,3 +110,18 @@ The renderer SHALL be able to read the resolved provider and its reason line whi
 #### Scenario: Configuration change takes effect without restart
 - **WHEN** the user saves or removes provider configuration while the app is running
 - **THEN** the next dictation start uses the newly resolved provider without an app restart
+
+### Requirement: Endpoint transcription test
+The app SHALL let the user test the configured custom endpoint's transcription path on demand from the endpoint editor. The test SHALL ride the same transcription route a real run uses, SHALL target the configured endpoint regardless of the active provider pin, and SHALL report the outcome honestly without changing any stored configuration.
+
+#### Scenario: Test succeeds
+- **WHEN** the user runs the test while the configured endpoint accepts the transcription request
+- **THEN** the test reports success with the endpoint's returned transcript text, noting when the returned text is empty
+
+#### Scenario: Test failure
+- **WHEN** the configured endpoint is unreachable, has no transcription route, or rejects the request
+- **THEN** the test reports the failure with the endpoint's own error, and nothing is stored or removed
+
+#### Scenario: Unsaved edits cannot be tested
+- **WHEN** the editor holds draft changes that differ from the stored configuration
+- **THEN** the test is unavailable until the changes are saved, and the editor explains that the test runs the saved endpoint

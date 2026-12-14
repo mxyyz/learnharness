@@ -235,4 +235,38 @@ describe("POST /api/stt/transcribe", () => {
 		assert.equal(res.status, 502);
 		assert.match(body.message ?? "", /canceled/);
 	});
+
+	describe("?test=1 — the editor's explicit endpoint test (owner follow-up, 2026-12-14)", () => {
+		it("refuses honestly with 503 when nothing is configured to test", async () => {
+			unconfigured();
+			stubFetch();
+			const res = await post(wav(), "?test=1");
+			const body = (await res.json()) as { message?: string };
+			assert.equal(res.status, 503);
+			assert.equal(fetchCalls, 0, "the test never reaches an endpoint when none is configured");
+			assert.match(body.message ?? "", /connect one first/);
+		});
+
+		it("tests the configured endpoint regardless of the active pin or a Deepgram key", async () => {
+			process.env.DEEPGRAM_API_KEY = "deepgram-env-fixture-key-0123";
+			connect("keyless");
+			fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ version: 1, dictation: { language: "pl", provider: "deepgram", custom: { baseUrl: "http://localhost:8080", authMode: "keyless", credentialBindingId: "x".repeat(32) } } }));
+			stubFetch();
+			const res = await post(wav(), "?test=1");
+			const body = (await res.json()) as { text?: string };
+			assert.equal(res.status, 200, "the pin never blocks an explicit endpoint test");
+			assert.equal(body.text, "hello world");
+			assert.equal(capturedUrl, "http://localhost:8080/v1/audio/transcriptions");
+		});
+
+		it("surfaces the endpoint's own error (the 404 case) instead of a generic message", async () => {
+			connect("keyless");
+			stubFetch(() => Response.json({ error: { message: "no such route" } }, { status: 404 }));
+			const res = await post(wav(), "?test=1");
+			const body = (await res.json()) as { message?: string };
+			assert.equal(res.status, 502);
+			assert.match(body.message ?? "", /\(404\)/);
+			assert.match(body.message ?? "", /no such route/);
+		});
+	});
 });

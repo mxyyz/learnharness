@@ -36,6 +36,12 @@
 - [x] 6.1 Update `docs/getting-started.md` (dictation section: custom endpoint setup), `docs/custom-providers.md` (STT endpoint cross-reference), and the README dictation line, and verify documented flows match the shipped UI labels
 - [x] 6.2 Run the full suite (`npm test`), typecheck, and lint; verify no regressions and that the new suites (resolver, binding, routes, flows, WAV helper) all pass
 
+## 7. Endpoint test (owner follow-up, 2026-12-14)
+
+- [x] 7.1 Add `?test=1` to the transcription proxy: target the CONFIGURED custom endpoint regardless of the active pin, keep every existing gate (bounded WAV, bound key, error mapping); route tests cover unconfigured refusal, pin independence, and surfaced endpoint errors
+- [x] 7.2 Add the editor "Test" button: silent-WAV request, inline verbatim outcome (success text or the endpoint's own error), disabled for unsaved draft edits with the saved-endpoint explanation; UI tests cover the saved-only affordance, success/failure outcomes, and the unsaved-edit lock
+- [x] 7.3 Relabel the provider menu's marks to "configured"/"not configured" (they only reflect what is stored); update the spec delta (Endpoint transcription test) and design (D7)
+
 ## Workflow follow-up
 
 - After implementation: `openspec validate custom-stt-endpoint`, resolve findings, then archive via the archive workflow when the owner confirms.

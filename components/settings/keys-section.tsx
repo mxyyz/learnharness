@@ -30,6 +30,7 @@ import {
 	CUSTOM_MODEL_DEFAULT_MAX_TOKENS,
 	CUSTOM_PROVIDER,
 	normalizeBaseUrl,
+	wrapWavPcm16,
 	type AuthKeyStatus,
 	type AuthProviderInfo,
 	type CustomModel,
@@ -900,8 +901,7 @@ function SttEndpointEditor({
 	const [keyPresent, setKeyPresent] = useState(initialKeyPresent);
 	const [keyReuseRequired, setKeyReuseRequired] = useState(keyReuseRequired0);
 	const [authLoading, setAuthLoading] = useState(false);
-	const [reuseKey, setReuseKey] = useState(false);
-	// The chat editor's auth-inspect effect verbatim: selecting API-key mode
+	const [reuseKey, setReuseKey] = useState(false);	// The chat editor's auth-inspect effect verbatim: selecting API-key mode
 	// re-reads the effective key's state (env-owned keys clear the paste box —
 	// they cannot be replaced through the UI).
 	useEffect(() => {
@@ -923,8 +923,15 @@ function SttEndpointEditor({
 	const [keyTouched, setKeyTouched] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [testing, setTesting] = useState(false);
+	const [testOutcome, setTestOutcome] = useState<{ ok: boolean; text: string } | null>(null);
 	const changedTarget = normalizeBaseUrl(baseUrl) !== normalizeBaseUrl(baseUrl0);
 	const canConnect = Boolean(baseUrl.trim()) && (authMode === "keyless" || (!authLoading && ((Boolean(key.trim()) && keySource !== "env") || (keyPresent && (!(changedTarget || keyReuseRequired) || reuseKey)))));
+	// The test exercises the SAVED endpoint (the proxy's source of truth), so
+	// it stays inert while the draft diverges from what was saved — a typed
+	// key or edited URL cannot be tested before it is stored.
+	const changedDraft = changedTarget || authMode !== authMode0 || (keyTouched && Boolean(key.trim()) && keySource !== "env");
+	const canTest = Boolean(baseUrl0.trim()) && !changedDraft && !busy && !testing && !authLoading;
 
 	async function save() {
 		if (busy || !canConnect) return;
@@ -946,6 +953,31 @@ function SttEndpointEditor({
 		setBusy(false);
 	}
 
+	/** The explicit endpoint test (owner follow-up, 2026-12-14): a quarter
+	 *  second of silence rides the SAME transcription proxy the real run
+	 *  uses — `?test=1` targets the configured endpoint regardless of the
+	 *  active pin — so the outcome is the recording path's own truth, not a
+	 *  shape-only guess. The endpoint's exact error (a 404, a rejected key)
+	 *  surfaces verbatim. */
+	async function runTest() {
+		if (busy || testing || !canTest) return;
+		setTesting(true);
+		setTestOutcome(null);
+		const res = await fetch("/api/stt/transcribe?test=1", { method: "POST", body: wrapWavPcm16([new Int16Array(4000)]) }).catch(() => null);
+		if (!res) {
+			setTestOutcome({ ok: false, text: "Test failed. Check your connection." });
+			setTesting(false);
+			return;
+		}
+		const body = (await res.json().catch(() => ({}))) as { text?: unknown; message?: string };
+		if (!res.ok || typeof body.text !== "string") {
+			setTestOutcome({ ok: false, text: body.message ?? `Test failed (${res.status})` });
+		} else {
+			setTestOutcome({ ok: true, text: body.text ? `Transcription test succeeded: "${body.text}"` : "Transcription test succeeded (the test tone returned no text)" });
+		}
+		setTesting(false);
+	}
+
 	return (
 		<div data-testid="dictation-endpoint-editor" className="flex flex-col gap-2 rounded-sm px-1 py-1.5">
 			<div className="flex items-center gap-2">
@@ -954,7 +986,7 @@ function SttEndpointEditor({
 					ref={baseUrlRef}
 					type="text"
 					value={baseUrl}
-					onChange={(e) => setBaseUrl(e.target.value)}
+					onChange={(e) => { setBaseUrl(e.target.value); setTestOutcome(null); }}
 					placeholder="Base URL, e.g. http://localhost:8080"
 					aria-label="Dictation transcription endpoint base URL"
 					data-testid="dictation-endpoint-baseurl-input"
@@ -964,7 +996,7 @@ function SttEndpointEditor({
 				/>
 			</div>
 			<label className="flex items-center gap-2 text-xs">Authentication
-				<select aria-label="Dictation transcription endpoint authentication" data-testid="dictation-endpoint-auth-mode" value={authMode} disabled={busy} onChange={(e) => { setAuthMode(e.target.value as "keyless" | "apiKey"); setReuseKey(false); }}>
+				<select aria-label="Dictation transcription endpoint authentication" data-testid="dictation-endpoint-auth-mode" value={authMode} disabled={busy} onChange={(e) => { setAuthMode(e.target.value as "keyless" | "apiKey"); setReuseKey(false); setTestOutcome(null); }}>
 					<option value="keyless">Keyless</option><option value="apiKey">API key</option>
 				</select>
 			</label>
@@ -987,16 +1019,28 @@ function SttEndpointEditor({
 				<button
 					type="button"
 					onClick={() => void save()}
-					disabled={busy || !canConnect}
+					disabled={busy || testing || !canConnect}
 					data-testid="dictation-endpoint-save"
 					className="shrink-0 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline"
 				>
 					{busy ? "Connecting…" : "Connect"}
 				</button>
+				{baseUrl0.trim() && (
+					<button
+						type="button"
+						onClick={() => void runTest()}
+						disabled={!canTest}
+						data-testid="dictation-endpoint-test"
+						title={changedDraft ? "Save changes to test them — the test runs the saved endpoint." : undefined}
+						className="shrink-0 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline"
+					>
+						{testing ? "Testing…" : "Test"}
+					</button>
+				)}
 				<button
 					type="button"
 					onClick={onCancel}
-					disabled={busy}
+					disabled={busy || testing}
 					data-testid="dictation-endpoint-cancel"
 					className="shrink-0 text-xs text-muted-foreground/70 underline-offset-2 hover:text-foreground hover:underline"
 				>
@@ -1014,6 +1058,16 @@ function SttEndpointEditor({
 					</button>
 				)}
 			</div>
+			{baseUrl0.trim() && changedDraft && !testing && (
+				<p data-testid="dictation-endpoint-test-hint" className="text-[11px] text-muted-foreground">
+					Save changes to test them — the test runs the saved endpoint.
+				</p>
+			)}
+			{testOutcome && (
+				<p role={testOutcome.ok ? undefined : "alert"} data-testid="dictation-endpoint-test-outcome" className={`text-xs ${testOutcome.ok ? "text-muted-foreground" : "text-error"}`}>
+					{testOutcome.text}
+				</p>
+			)}
 			{error && <button type="button" data-testid="dictation-endpoint-reload" onClick={() => void onReload()} className="text-left text-xs underline">Reload configuration</button>}
 			{error && (
 				<p role="alert" data-testid="dictation-endpoint-error" className="text-xs text-error">

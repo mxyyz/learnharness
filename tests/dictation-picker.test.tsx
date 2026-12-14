@@ -261,7 +261,7 @@ test("the pin menu shows honest marks and composes the whole section on every pi
 	// The marks are per-provider truth: Deepgram live (key present), custom
 	// not configured (no endpoint stored).
 	assert.match(byTest("dictation-provider-deepgram")!.textContent!, /Deepgram/);
-	assert.match(byTest("dictation-provider-deepgram")!.textContent!, /✓ connected/);
+	assert.match(byTest("dictation-provider-deepgram")!.textContent!, /✓ configured/);
 	assert.match(byTest("dictation-provider-custom")!.textContent!, /· not configured/);
 	await click(byTest("dictation-provider-custom"));
 	await waitForProvider(() => providerTrigger().textContent!.includes("Custom endpoint"), "the pick confirms and relabels the trigger");
@@ -283,7 +283,7 @@ test("a configured endpoint flips the custom mark and the row hint carries the l
 	const { DictationProviderSetting } = await import("../components/dictation-provider.tsx");
 	await f.render(<DictationProviderSetting deepgramKeyPresent={false} endpointConfigured />);
 	await click(providerTrigger());
-	assert.match(byTest("dictation-provider-custom")!.textContent!, /✓ connected/);
+	assert.match(byTest("dictation-provider-custom")!.textContent!, /✓ configured/);
 	assert.match(byTest("dictation-provider-deepgram")!.textContent!, /· not configured/);
 	const hint = [...byTest("row-dictation-provider").querySelectorAll("span")].find((span) => (span.textContent ?? "").includes("dictation provider"));
 	assert.ok(hint, "the row hint renders");

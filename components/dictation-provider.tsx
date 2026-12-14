@@ -82,11 +82,13 @@ function DictationProviderPicker({ preference, disabled, deepgramKeyPresent, end
 		}
 	};
 
-	/** The search menu's mark discipline: the pinned row shows ✓, the
-	 *  others show their configured-ness honestly. */
+	/** The search menu's mark discipline, honestly worded (owner follow-up,
+	 *  2026-12-14): the marks say CONFIGURED — they only reflect what is
+	 *  stored, never reachability; the endpoint editor's Test button is the
+	 *  reachability truth. */
 	const mark = (id: SttProviderId) => {
 		const live = id === "deepgram" ? deepgramKeyPresent : endpointConfigured;
-		return live ? "✓ connected" : "· not configured";
+		return live ? "✓ configured" : "· not configured";
 	};
 
 	return <>

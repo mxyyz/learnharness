@@ -24,7 +24,7 @@ See proposal.md for motivation and scope.
 **Non-Goals:**
 - No streaming transport for the custom provider (batch only; realtime deferred).
 - No transport abstraction refactoring of the Deepgram engine beyond the provider branch — generalize only when the realtime leg lands.
-- No live pings/probes of the endpoint at save or connect time (shape-only validation, matching the auth-key catalog's owner stance).
+- No AUTOMATIC pings/probes of the endpoint at save or connect time (shape-only validation, matching the auth-key catalog's owner stance). A user-initiated test is different: see D7.
 - No cost meter entries for custom dictation (prices unknown, same as the chat custom endpoint).
 
 ## Decisions
@@ -52,6 +52,9 @@ The worklet already emits exactly the needed payload; the renderer concatenates 
 Run buffer and upload are capped: a duration bound on the buffered run and a request-size bound on the proxy route (refuse with an honest error). Owner-picked values (2026-12-14): **5 minutes** for the buffered run and **12 MiB** for the proxy request size.
 **Renderer semantics (owner decision, 2026-12-14 — supersedes the original "stop accepting audio" wording):** the 5-minute bound ROLLS batches — the completed 5-minute batch is transcribed while recording continues into the next one, and stop transcribes the final partial batch. The user is never told to stop; a long run simply delivers in order. The transcript joins batch-by-batch in speech order (each POST waits for every earlier one), and a failed batch ends the run honestly — earlier delivered batches still flush, the error explains the lost one. The proxy route's 12 MiB cap stays as the per-request guard (the 5-minute WAV ~9.6 MB sits under it).
 
+### D7: The explicit endpoint test (owner follow-up, 2026-12-14)
+Configured ≠ reachable, and the owner hit exactly that: the first real recording surfaced a 404 the config-time status could never see. **Decision:** the editor gains an explicit "Test" button that sends a quarter-second of silence through the SAME transcription proxy the real run uses (`?test=1`), targeting the CONFIGURED endpoint regardless of the active provider pin — so the outcome is the recording path's own truth (URL, key binding, and the endpoint's actual transcription route), not a shape-only guess. The outcome renders inline verbatim (success, or the endpoint's own error, e.g. the 404). The test is user-initiated only — Connect never auto-tests; nothing is stored. The test runs the SAVED endpoint: draft edits disable it with a one-line explanation until saved. The provider menu's marks are relabeled "configured"/"not configured" — they only reflect what is stored, never reachability.
+
 ## Risks / Trade-offs
 
 - [llama.cpp response shape drift] → The adapter reads `text` from any JSON object the endpoint returns (the wire has carried an event envelope `{type, text, usage}` and may change; PR #21905 already changed it once). Implementation verifies against the current release; the parser stays field-targeted, not shape-targeted.
@@ -75,3 +78,4 @@ All resolved at implementation time (owner decisions, 2026-12-14):
 - The `prompt` form field: send nothing initially; revisit only if a real model demonstrably prefixes commentary.
 - The status route carries a machine-readable `missing` kind (`"deepgram-key" | "endpoint" | "endpoint-key" | null`) alongside the human reason, so the idle control deep-links the right prerequisite without pattern-matching prose (owner decision, 2026-12-14).
 - Past the 5-minute bound, batches ROLL (owner decision, 2026-12-14): finish the current 5-minute batch, transcribe it while recording continues into the next one; the final partial batch is transcribed on stop — not "stop accepting audio" (see D6).
+- The endpoint test (owner follow-up, 2026-12-14): an explicit editor-only "Test" button sends a quarter-second silent WAV through the transcription proxy with `?test=1` (pin-independent), reporting the outcome inline; Connect never auto-tests; draft edits disable the test until saved (see D7). The menu marks read "configured", not "connected".

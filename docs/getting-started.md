@@ -40,8 +40,9 @@ Audio streams from your browser directly to Deepgram using a short-lived token. 
 ### Custom transcription endpoint
 
 1. In **Settings → Providers → Dictation**, connect a custom transcription endpoint: enter the base URL (such as `http://localhost:8080`) and choose **Keyless** or **API key**. The server must expose the OpenAI-compatible `POST /v1/audio/transcriptions` with an audio-capable model loaded. There is no model discovery — what responds there is what dictation calls.
-2. An API key, when needed, stays server-side and never reaches the browser. `CUSTOM_STT_API_KEY` overrides a saved key; reusing an existing effective key with a different URL requires explicit consent in the editor. **Disconnect** removes the configuration, and a stored key never silently re-authorizes a different URL.
-3. Recording transcribes in batches of up to five minutes; a longer run continues into the next batch automatically, and a failed batch ends that run without losing already-delivered text. The chosen language is passed through to the endpoint; the endpoint's model decides how it is interpreted.
+2. Use **Test** in the editor to send a short test tone through the same transcription path a recording uses. The outcome is the endpoint's actual answer or error — it names a wrong URL or missing transcription route before you record. Configured providers are shown as *configured*, not *connected*: only the test (or a real recording) proves reachability.
+3. An API key, when needed, stays server-side and never reaches the browser. `CUSTOM_STT_API_KEY` overrides a saved key; reusing an existing effective key with a different URL requires explicit consent in the editor. **Disconnect** removes the configuration, and a stored key never silently re-authorizes a different URL.
+4. Recording transcribes in batches of up to five minutes; a longer run continues into the next batch automatically, and a failed batch ends that run without losing already-delivered text. The chosen language is passed through to the endpoint; the endpoint's model decides how it is interpreted.
 
 ## Use local files in a session
 

@@ -10,7 +10,13 @@
  *  bytes; the language rides the `language` query param ("multi" and absent
  *  both mean auto-detect → the field is omitted upstream). The 12 MiB
  *  request bound (D6) is enforced by streaming the body with a byte counter —
- *  never buffered unbounded — with a content-length precheck when present. */
+ *  never buffered unbounded — with a content-length precheck when present.
+ *
+ *  `?test=1` (owner follow-up, same day) is the editor's explicit endpoint
+ *  test: a short silent WAV rides the same proxy and forwards to the
+ *  CONFIGURED endpoint regardless of the active provider pin, so the test
+ *  exercises exactly what a real recording does — URL, key binding, and the
+ *  endpoint's actual transcription route. */
 import { STT_MAX_TRANSCRIBE_BYTES } from "../core/stt.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
 import { customSttUsable } from "../core/settings.ts";
@@ -63,6 +69,10 @@ export async function sttTranscribe(request: Request): Promise<Response> {
 	const dictation = effectiveSettings().dictation;
 	const custom = dictation.custom;
 	const auth = customSttAuthState(custom?.authMode === "apiKey", custom);
+	// The editor's explicit test (owner follow-up, 2026-12-14) targets the
+	// CONFIGURED custom endpoint regardless of the active pin — the pin's
+	// resolution is exactly what a test must not depend on.
+	const test = new URL(request.url).searchParams.get("test") === "1";
 	const status = resolveSttProviderFor(
 		dictation.provider,
 		keyValue("DEEPGRAM_API_KEY") !== undefined,
@@ -71,7 +81,12 @@ export async function sttTranscribe(request: Request): Promise<Response> {
 	);
 	// Honest one-line reason, never a silent fallback to Deepgram: the batch
 	// path exists only for the custom provider.
-	if (status.provider !== "custom" || !customSttUsable(custom) || !custom.baseUrl) {
+	if (test) {
+		if (!custom?.baseUrl) {
+			await request.body?.cancel().catch(() => undefined);
+			return message("No dictation endpoint is configured to test — connect one first.", 503);
+		}
+	} else if (status.provider !== "custom" || !customSttUsable(custom) || !custom.baseUrl) {
 		await request.body?.cancel().catch(() => undefined);
 		return message(status.reason, 503);
 	}
