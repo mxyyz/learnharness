@@ -157,6 +157,22 @@ export const CUSTOM_PROVIDER = {
 	label: "Custom endpoint",
 } as const;
 
+/**
+ * THE dictation custom STT endpoint's key identity (custom STT endpoint
+ * change, 2026-12-14): the optional API key a user-configured
+ * OpenAI-transcriptions-compatible server may require, bound to the
+ * endpoint URL + auth mode by the same contract as CUSTOM_OPENAI_API_KEY
+ * (core/custom-provider-auth.ts; server/stt-auth.ts). NOT part of
+ * AUTH_PROVIDER_KEYS (no pi-ai model provider) and NOT a curated AUTH_KEYS
+ * row — the key has its own home, the Dictation endpoint editor, like the
+ * chat endpoint's key. Reserved: the generic key API refuses to write it.
+ */
+export const CUSTOM_STT = {
+	id: "custom-stt",
+	envVar: "CUSTOM_STT_API_KEY",
+	label: "Custom STT endpoint",
+} as const;
+
 /** Every distinct env var a model-provider key rides in (the write side's
  *  writability check — see isProviderEnvVar below; also drives which
  *  PRESENT provider vars surface as status rows). */

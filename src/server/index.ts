@@ -42,6 +42,13 @@ export { effectivePromptSegments, allSegmentPaths, readPromptOverride } from "..
 // keeps its plain process.env reads (that seam is the point).
 export * from "./keys.ts";
 export * from "./search.ts";
+// The dictation STT composition (custom STT endpoint change, 2026-12-14):
+// the provider resolver behind GET /api/stt/status + the transcription
+// proxy, and the custom endpoint's credential binding (chat's
+// custom-provider-auth discipline under the STT pair's reserved names).
+export * from "./stt.ts";
+export * from "./stt-auth.ts";
+export { sttEndpointGet, sttEndpointMutation } from "./stt-http.ts";
 export { authStore, AuthStorageError } from "../store/auth.ts";
 export * from "./settings-body.ts";
 export { fileAccessConfigurationError } from "./file-access.ts";

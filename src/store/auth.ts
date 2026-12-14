@@ -19,8 +19,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { AUTH_FILE } from "../../config.ts";
 import type { AuthStore } from "../core/ports.ts";
-import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
-import { CUSTOM_AUTH_BINDING, parseCustomAuthBinding, type CustomAuthBinding } from "../core/custom-provider-auth.ts";
+import { CUSTOM_PROVIDER, CUSTOM_STT } from "../core/auth-keys.ts";
+import { CUSTOM_AUTH_BINDING, CUSTOM_STT_BINDING, parseCustomAuthBinding, type CustomAuthBinding } from "../core/custom-provider-auth.ts";
 import { writeFileAtomicSync } from "./atomic-write.ts";
 
 /** Storage failures happen before the atomic replacement commits. The
@@ -127,6 +127,7 @@ function readCustomMap(): Record<string, unknown> {
 }
 function assertOrdinaryVar(name: string): void {
 	if (name === CUSTOM_AUTH_BINDING || name === CUSTOM_PROVIDER.envVar) throw new Error("Use the custom endpoint editor");
+	if (name === CUSTOM_STT_BINDING || name === CUSTOM_STT.envVar) throw new Error("Use the Dictation endpoint editor");
 }
 /** One immutable file snapshot. Keyless callers never invoke fileKey(). */
 export function readCustomAuth() {
@@ -141,5 +142,31 @@ export function writeCustomAuth(binding: CustomAuthBinding | undefined, fileKey:
 	else Object.defineProperty(map, CUSTOM_PROVIDER.envVar, { value: fileKey, enumerable: true, configurable: true, writable: true });
 	if (binding === undefined) delete map[CUSTOM_AUTH_BINDING];
 	else Object.defineProperty(map, CUSTOM_AUTH_BINDING, { value: JSON.stringify(binding), enumerable: true, configurable: true, writable: true });
+	writeMap(map);
+}
+
+/** The dictation custom STT pair (custom STT endpoint change, 2026-12-14):
+ *  the identical reserved treatment under its own names — validate the pair
+ *  strictly on every read, replace atomically in one write, refuse ordinary
+ *  single-key writes (assertOrdinaryVar). */
+function readCustomSttMap(): Record<string, unknown> {
+	const map = readStoredMap();
+	if (Object.hasOwn(map, CUSTOM_STT_BINDING) && !parseCustomAuthBinding(map[CUSTOM_STT_BINDING])) throw new Error("Invalid custom authorization record");
+	if (Object.hasOwn(map, CUSTOM_STT.envVar) && typeof map[CUSTOM_STT.envVar] !== "string") throw new Error("Invalid custom credential record");
+	return map;
+}
+/** One immutable file snapshot of the STT pair. Keyless callers never invoke fileKey(). */
+export function readCustomSttAuth() {
+	const map = readCustomSttMap();
+	return { binding: parseCustomAuthBinding(map[CUSTOM_STT_BINDING]), fileKey: () => map[CUSTOM_STT.envVar] as string | undefined };
+}
+/** Replace just the STT pair in ONE existing atomic record write. */
+export function writeCustomSttAuth(binding: CustomAuthBinding | undefined, fileKey: string | undefined): void {
+	const map = readCustomSttMap();
+	if (binding && !parseCustomAuthBinding(JSON.stringify(binding))) throw new Error("Invalid custom authorization record");
+	if (fileKey === undefined) delete map[CUSTOM_STT.envVar];
+	else Object.defineProperty(map, CUSTOM_STT.envVar, { value: fileKey, enumerable: true, configurable: true, writable: true });
+	if (binding === undefined) delete map[CUSTOM_STT_BINDING];
+	else Object.defineProperty(map, CUSTOM_STT_BINDING, { value: JSON.stringify(binding), enumerable: true, configurable: true, writable: true });
 	writeMap(map);
 }

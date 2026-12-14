@@ -8,10 +8,10 @@
 
 ## 2. Server provider resolution and credentials
 
-- [ ] 2.1 Implement `src/server/stt.ts`: pure `resolveSttProviderFor(pin, deepgramKeyPresent, customConfig, customKeyPresent)` returning provider + honest reason, plus `sttStatus()` reading settings and keys fresh; verify resolver unit tests mirror the search resolver cases (both-present, pinned-missing, none-configured, key-only, endpoint-only)
-- [ ] 2.2 Add the `CUSTOM_STT_API_KEY` auth var and its URL+mode binding following `src/server/custom-provider-auth.ts` / `src/core/custom-provider-auth.ts` (env wins, key never forwarded to a mismatched URL, mismatch disables), and verify binding unit tests mirror the chat custom-provider crash cases
-- [ ] 2.3 Add `GET /api/stt/status` returning the resolved provider + reason and verify a route test covers keyless, endpoint-configured, and pinned-missing states with no key material in any response body
-- [ ] 2.4 Implement the endpoint mutation pair mirroring the chat custom provider: `GET /api/stt/endpoint` (config + key meta + etag; no key material) and `POST/DELETE /api/stt/endpoint` (etag/if-match, URL validation naming the violated rule, re-consent on URL change, env-owns-key, atomic two-store commit with rollback; the settings PUT preserves the stored `custom`), and verify route tests mirror the chat custom-provider crash cases (stale etag, env-owned key, reuse-without-consent, interrupted commit)
+- [x] 2.1 Implement `src/server/stt.ts`: pure `resolveSttProviderFor(pin, deepgramKeyPresent, customConfig, customKeyPresent)` returning provider + honest reason, plus `sttStatus()` reading settings and keys fresh; verify resolver unit tests mirror the search resolver cases (both-present, pinned-missing, none-configured, key-only, endpoint-only)
+- [x] 2.2 Add the `CUSTOM_STT_API_KEY` auth var and its URL+mode binding following `src/server/custom-provider-auth.ts` / `src/core/custom-provider-auth.ts` (env wins, key never forwarded to a mismatched URL, mismatch disables), and verify binding unit tests mirror the chat custom-provider crash cases
+- [x] 2.3 Add `GET /api/stt/status` returning the resolved provider + reason and verify a route test covers keyless, endpoint-configured, and pinned-missing states with no key material in any response body
+- [x] 2.4 Implement the endpoint mutation pair mirroring the chat custom provider: `GET /api/stt/endpoint` (config + key meta + etag; no key material) and `POST/DELETE /api/stt/endpoint` (etag/if-match, URL validation naming the violated rule, re-consent on URL change, env-owns-key, atomic two-store commit with rollback; the settings PUT preserves the stored `custom`), and verify route tests mirror the chat custom-provider crash cases (stale etag, env-owned key, reuse-without-consent, interrupted commit)
 
 ## 3. Transcription proxy route
 
