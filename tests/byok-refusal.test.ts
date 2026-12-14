@@ -125,6 +125,15 @@ describe("providerKeyMissing — the envelope factory (provider-key interlude, 2
 		const envelope = providerKeyMissing("weird", ["cheap"]);
 		assert.equal(envelope.error, "No weird key is set — add one in Settings → Keys");
 	});
+
+	it("a CLI provider has no key at all: the refusal names the setup, not a key", () => {
+		// The claude-code twin (provider-key interlude); vibe joined with its
+		// own provider — both are gated by opt-in + installed binary, so a
+		// refused turn must not tell the learner to add a key that doesn't exist.
+		assert.equal(providerKeyMissing("claude-code", ["strong"]).error, "Claude Code is unavailable. Enable and set it up in Settings → Providers.");
+		assert.equal(providerKeyMissing("vibe", ["strong"]).error, "Vibe is unavailable. Enable and set it up in Settings → Providers.");
+		assert.equal(isProviderKeyRefusal(providerKeyMissing("vibe", ["strong"]).error), true, "the job-record matcher treats the CLI refusal as the same info-tone family");
+	});
 });
 
 describe("parseProviderKeyRefusal — the send refusal detector's twin (zero-keys wave)", () => {

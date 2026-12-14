@@ -82,6 +82,12 @@ export interface ChatStore {
 	 * Like saveSettings: a rename is NOT conversation activity — updatedAt
 	 * stays put, so sidebar order never churns on a rename. */
 	renameChat(id: string, title: string): ChatRecord;
+	/** Persist the chat's Vibe CLI session id together with the thinking
+	 * word the session was created under (vibe provider only): set on the
+	 * first vibe turn, replaced on rotation (model switch, thinking change,
+	 * dead session). Like renameChat: a session rotation is NOT conversation
+	 * activity — updatedAt stays put. */
+	saveVibeSession(id: string, sessionId: string, thinking: string | null): void;
 	/** Delete the session record entirely (session-deletion wave 6, owner
 	 *  2026-09-22). False when the id is unknown. The graph-ledger purge and
 	 *  job cleanup are the caller's choreography (core/graph-deletion.ts +

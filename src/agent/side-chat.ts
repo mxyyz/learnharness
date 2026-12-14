@@ -1,8 +1,8 @@
 /**
  * The SIDE-QUESTION model call: #487's tool-less streamed generation,
  * using the session's conversation model. No agent loop, no tools, and no
- * Claude Code session identity — a Claude Code call without a session id
- * never retains or reuses the lesson's live CLI process
+ * Claude Code or Vibe session identity — a CLI-provider call without a
+ * session id never retains or reuses the lesson's live CLI process
  * (docs/claude-code.md "Questions, reuse, and cancellation"). Every other
  * provider gets the chat id: pi-ai only adds OpenCode's required
  * `x-opencode-session` routing header when the request carries a session
@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { normalizeContext, type AssistantMessage, type Message, type Usage } from "@earendil-works/pi-ai";
 import { backgroundCaptureStream, createBackgroundCapture } from "./background-capture.ts";
 import { CLAUDE_CODE_PROVIDER } from "./claude-code/constants.ts";
+import { VIBE_PROVIDER } from "./vibe/constants.ts";
 import { providerEventObserver } from "./provider-events.ts";
 import { PATHS } from "../../config.ts";
 import type { SideModelTurn } from "../core/side-chat.ts";
@@ -113,9 +114,9 @@ export async function streamSideAnswer(opts: {
 	const capture = createBackgroundCapture({ role: "sideQuestion", runId: opts.runId ?? randomUUID(), sourceId: opts.chatId });
 	const providerEvents = opts.chatId ? providerEventObserver(opts.chatId, "sideQuestion") : undefined;
 	// OpenCode Go rejects requests without `x-opencode-session`; pi-ai derives
-	// it from this option. Claude Code treats it as a live process to resume,
-	// which a side question must never do.
-	const sessionId = opts.chatId && opts.engine.model.provider !== CLAUDE_CODE_PROVIDER ? opts.chatId : undefined;
+	// it from this option. Claude Code and Vibe treat it as a live process to
+	// resume, which a side question must never do.
+	const sessionId = opts.chatId && opts.engine.model.provider !== CLAUDE_CODE_PROVIDER && opts.engine.model.provider !== VIBE_PROVIDER ? opts.chatId : undefined;
 	try {
 		const stream = backgroundCaptureStream(opts.engine.streamFn, capture)(opts.engine.model, normalizeContext({ systemPrompt: opts.instructions, messages, tools: [] }), {
 			signal: opts.signal,

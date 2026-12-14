@@ -203,6 +203,18 @@ function renameChat(id: string, title: string): ChatRecord {
 	return record;
 }
 
+/** The chat's Vibe CLI session id and its creation-time thinking word (vibe
+ * provider only): written when a turn starts a CLI session, replaced on
+ * rotation (model switch, thinking change, dead session). Like saveSettings:
+ * not conversation activity — updatedAt stays put. */
+function saveVibeSession(id: string, sessionId: string, thinking: string | null): void {
+	const record = getChat(id);
+	if (!record) throw new Error(`Chat not found: ${id}`);
+	record.vibeSessionId = sessionId;
+	record.vibeSessionThinking = thinking;
+	writeChat(record);
+}
+
 /** Delete the session record file entirely (session-deletion wave 6,
  *  owner 2026-09-22). False when the id is unknown — the route turns that
  *  into a 404. The record's graph traces and jobs are the route's
@@ -252,6 +264,7 @@ export const chatStore: ChatStore = {
 	saveTree,
 	saveSettings,
 	renameChat,
+	saveVibeSession,
 	deleteChat,
 	appendTurnUsage,
 	appendExtractionUsage,
