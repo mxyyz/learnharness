@@ -16,6 +16,10 @@ Connect requests `GET <base>/models`; reported metadata wins over duplicate ente
 
 Discovery is not a continuous health or capability check. LearnHarness does not install a backend, download models, or perform custom-endpoint OAuth.
 
+## Dictation endpoint
+
+Dictation has its **own separate custom endpoint** (OpenAI-transcriptions-compatible, e.g. llama.cpp), configured in **Settings → Providers → Dictation** — see [getting started](getting-started.md#dictation). It follows the same discipline: shape-only validation with no discovery probe, a URL-bound key with explicit re-consent, environment-key ownership, and etag-guarded mutations. The chat models and the dictation endpoint are configured and authorized independently; a chat custom provider is not dictation's provider.
+
 ## Budgets and reasoning
 
 Edit each model's pins offline:
@@ -57,5 +61,6 @@ The earlier unshipped `models.json` configuration is not read or migrated. Exist
 - [`server/custom-provider.ts`](../src/server/custom-provider.ts): discovery/registration; [`custom-provider-http.ts`](../src/server/custom-provider-http.ts): HTTP revisions and mutation boundaries.
 - [`custom-provider-auth.ts`](../src/server/custom-provider-auth.ts) and the [binding contract](../src/core/custom-provider-auth.ts): credential authorization and restart behavior.
 - [`agent/models.ts`](../src/agent/models.ts): per-operation engine resolution and image allowance.
+- [`stt.ts`](../src/server/stt.ts): dictation provider resolution and status; [`stt-auth.ts`](../src/server/stt-auth.ts)/[`stt-http.ts`](../src/server/stt-http.ts): the dictation endpoint's binding and HTTP boundaries; [`stt-transcribe.ts`](../src/server/stt-transcribe.ts): the transcription proxy.
 
 `tests/custom-provider-*.test.*` covers fake endpoints, binding/restart failures, concurrent editing, UI, and payload delivery—not backend installation or real-model capabilities.

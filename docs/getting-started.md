@@ -27,11 +27,21 @@ Sessions are saved locally, including earlier messages when context is compacted
 
 ## Dictation
 
+Dictation runs through either a [Deepgram](https://deepgram.com/) key or your own OpenAI-transcriptions-compatible endpoint (for example a local llama.cpp server with an audio model). When both are configured, the **Provider** pin in **Settings → Providers → Dictation** chooses; with only one configured, that one is used. A missing key or endpoint is reported honestly — dictation never silently falls back to the other provider.
+
+### Deepgram
+
 1. Create a [Deepgram API key](https://console.deepgram.com/) with the **Member role or higher**, required for [short-lived token minting](https://developers.deepgram.com/reference/auth/tokens/grant).
 2. Add it under **Settings → Providers → Dictation** and choose the language below the key. **Multilingual** supports automatic recognition and mixed-language speech.
 3. Use the microphone or **Mod+D** to start and stop. Review the text before sending. **Esc cancellation discards the pending transcript**; stop normally to keep it.
 
 Audio streams from your browser directly to Deepgram using a short-lived token. A `403 Insufficient permissions` error while obtaining that token can mean the key's role is insufficient.
+
+### Custom transcription endpoint
+
+1. In **Settings → Providers → Dictation**, connect a custom transcription endpoint: enter the base URL (such as `http://localhost:8080`) and choose **Keyless** or **API key**. The server must expose the OpenAI-compatible `POST /v1/audio/transcriptions` with an audio-capable model loaded. There is no model discovery — what responds there is what dictation calls.
+2. An API key, when needed, stays server-side and never reaches the browser. `CUSTOM_STT_API_KEY` overrides a saved key; reusing an existing effective key with a different URL requires explicit consent in the editor. **Disconnect** removes the configuration, and a stored key never silently re-authorizes a different URL.
+3. Recording transcribes in batches of up to five minutes; a longer run continues into the next batch automatically, and a failed batch ends that run without losing already-delivered text. The chosen language is passed through to the endpoint; the endpoint's model decides how it is interpreted.
 
 ## Use local files in a session
 

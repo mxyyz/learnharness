@@ -33,8 +33,8 @@
 
 ## 6. Documentation and integration
 
-- [ ] 6.1 Update `docs/getting-started.md` (dictation section: custom endpoint setup), `docs/custom-providers.md` (STT endpoint cross-reference), and the README dictation line, and verify documented flows match the shipped UI labels
-- [ ] 6.2 Run the full suite (`npm test`), typecheck, and lint; verify no regressions and that the new suites (resolver, binding, routes, flows, WAV helper) all pass
+- [x] 6.1 Update `docs/getting-started.md` (dictation section: custom endpoint setup), `docs/custom-providers.md` (STT endpoint cross-reference), and the README dictation line, and verify documented flows match the shipped UI labels
+- [x] 6.2 Run the full suite (`npm test`), typecheck, and lint; verify no regressions and that the new suites (resolver, binding, routes, flows, WAV helper) all pass
 
 ## Workflow follow-up
 
