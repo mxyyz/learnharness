@@ -44,6 +44,8 @@ import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { MenuShell } from "@/components/menu-shell";
 import { notifySettingsSaved } from "@/components/settings-signal";
 import { DictationLanguageSetting } from "@/components/dictation-language";
+import { DictationProviderSetting } from "@/components/dictation-provider";
+import { DICTATION_ENDPOINT_ROW } from "@/components/dictation-status";
 
 /** One pi-ai provider with plain API-key auth (the Platform seam —
  *  derived from pi-ai's own env-key table; no drift possible). */
@@ -66,6 +68,25 @@ interface CustomStatus {
 	overrides: Record<string, CustomModelOverride>;
 	manualModels: string[];
 	keyPresent: boolean;
+}
+
+/** The dictation STT endpoint's non-secret status (GET /api/stt/endpoint,
+ *  custom STT endpoint change, task 5.1) — the chat custom-provider GET's
+ *  shape minus the model machinery (shape-only validation; no probe). */
+interface SttEndpointStatus {
+	revision: string;
+	authMode: "keyless" | "apiKey";
+	keySource: "env" | "file" | "none";
+	baseUrl: string;
+	keyPresent: boolean;
+	keyReuseRequired: boolean;
+}
+
+async function readSttEndpoint(inspectKey = false): Promise<SttEndpointStatus> {
+	const response = await fetch(`/api/stt/endpoint${inspectKey ? "?authMode=apiKey" : ""}`);
+	if (!response.ok) throw new Error("Unable to load dictation endpoint configuration.");
+	const st = await response.json() as Partial<SttEndpointStatus>;
+	return { revision: response.headers.get("etag") ?? "", authMode: st.authMode ?? "keyless", keySource: st.keySource ?? "none", baseUrl: st.baseUrl ?? "", keyPresent: Boolean(st.keyPresent), keyReuseRequired: Boolean(st.keyReuseRequired) };
 }
 
 async function readCustomStatus(inspectKey = false): Promise<CustomStatus> {
@@ -397,17 +418,24 @@ export function KeysSection({
 	const [custom, setCustom] = useState<CustomStatus | null>(null);
 	const [addingCustom, setAddingCustom] = useState(false);
 	const [customEditorMounted, setCustomEditorMounted] = useState(false);
+	/** The dictation STT endpoint's status + its editor's open state (the
+	 *  same mount-once-then-toggle discipline as the chat editor). */
+	const [sttEndpoint, setSttEndpoint] = useState<SttEndpointStatus | null>(null);
+	const [sttEditorOpen, setSttEditorOpen] = useState(false);
+	const [sttEditorMounted, setSttEditorMounted] = useState(false);
 	const editorScopeRef = useRef<HTMLDivElement>(null);
 	useInteractionLayer({
 		kind: "view", rootRef: editorScopeRef,
-		enabled: openRow !== null || adding !== null || addingCustom,
+		enabled: openRow !== null || adding !== null || addingCustom || sttEditorOpen,
 		onClose: () => {
 			setOpenRow(null);
 			setAdding(null);
 			setAddingCustom(false);
+			discardSttEditor();
 			return "closed";
 		},
 	});
+	const discardSttEditor = () => { setSttEditorOpen(false); setSttEditorMounted(false); };
 	const discardCustomEditor = () => { setAddingCustom(false); setCustomEditorMounted(false); };
 	const discardProviderEditor = (id: string) => {
 		setAdding(null);
@@ -431,6 +459,12 @@ export function KeysSection({
 		} catch {
 			/* custom status unavailable — leave it unset */
 		}
+		// Same best-effort discipline for the dictation endpoint's status.
+		try {
+			setSttEndpoint(await readSttEndpoint());
+		} catch {
+			/* stt endpoint status unavailable — leave it unset */
+		}
 	};
 
 	useEffect(() => {
@@ -441,6 +475,13 @@ export function KeysSection({
 	// same while-open pattern the dialog's section nav uses) unfolds the
 	// named row; a fresh mount seeds it via the useState initializer.
 	useEffect(() => {
+		if (initialRow === DICTATION_ENDPOINT_ROW) {
+			// The dictation endpoint's deep-link is not a key row: it unfolds
+			// the STT endpoint editor itself (task 5.1) — configured or not.
+			setSttEditorMounted(true);
+			setSttEditorOpen(true);
+			return;
+		}
 		if (initialRow !== undefined) setOpenRow(initialRow);
 	}, [initialRow]);
 
@@ -481,6 +522,18 @@ export function KeysSection({
 		const res = await fetch("/api/custom-provider", { method: "DELETE", headers: { "content-type": "application/json", "if-match": revision }, body: JSON.stringify({}) }).catch(() => null);
 		if (!res?.ok) return res ? ((await res.json().catch(() => ({}))).error ?? "Disconnect failed.") : "Disconnect failed. Check your connection.";
 		discardCustomEditor();
+		await reload();
+		notifySettingsSaved("keys");
+		return null;
+	}
+
+	/** Forget the dictation endpoint (config + key server-side) — the same
+	 *  rhythm; the keys signal makes the provider resolution re-read, so the
+	 *  next dictation start picks up the removal with no restart. */
+	async function disconnectStt(revision: string): Promise<string | null> {
+		const res = await fetch("/api/stt/endpoint", { method: "DELETE", headers: { "content-type": "application/json", "if-match": revision }, body: JSON.stringify({}) }).catch(() => null);
+		if (!res?.ok) return res ? ((await res.json().catch(() => ({}))).error ?? "Disconnect failed.") : "Disconnect failed. Check your connection.";
+		discardSttEditor();
 		await reload();
 		notifySettingsSaved("keys");
 		return null;
@@ -619,13 +672,52 @@ export function KeysSection({
 				))}
 				{label === "Dictation" && <>
 					<DictationLanguageSetting />
+					<DictationProviderSetting
+						deepgramKeyPresent={toolRows.find((status) => status.id === "DEEPGRAM_API_KEY")?.present ?? false}
+						endpointConfigured={Boolean(sttEndpoint?.baseUrl)}
+					/>
+					{sttEndpoint?.baseUrl ? (
+						<SttEndpointRow
+							status={sttEndpoint}
+							expanded={sttEditorOpen}
+							onToggle={() => { setSttEditorMounted(true); setSttEditorOpen((v) => !v); }}
+						/>
+					) : (
+						<div className="px-1" data-testid="dictation-endpoint-add-row">
+							<button
+								type="button"
+								data-testid="dictation-endpoint-add"
+								onClick={() => { setSttEditorMounted(true); setSttEditorOpen(true); }}
+								className="text-xs text-foreground underline-offset-2 hover:underline"
+							>
+								Connect a custom transcription endpoint
+							</button>
+						</div>
+					)}
+					{sttEditorMounted && (
+						<div hidden={!sttEditorOpen} inert={!sttEditorOpen} style={{ display: sttEditorOpen ? undefined : "none" }}>
+							<SttEndpointEditor
+								active={sttEditorOpen}
+								revision0={sttEndpoint?.revision ?? ""}
+								authMode0={sttEndpoint?.authMode ?? "keyless"}
+								keySource0={sttEndpoint?.keySource ?? "none"}
+								keyReuseRequired0={sttEndpoint?.keyReuseRequired ?? false}
+								baseUrl0={sttEndpoint?.baseUrl ?? ""}
+								keyPresent={sttEndpoint?.keyPresent ?? false}
+								onSaved={async () => { discardSttEditor(); await reload(); notifySettingsSaved("keys"); }}
+								onReload={async () => { await reload(); discardSttEditor(); }}
+								onDelete={disconnectStt}
+								onCancel={discardSttEditor}
+							/>
+						</div>
+					)}
 					<p data-testid="dictation-setup-hint" className="px-1 text-[11px] leading-relaxed text-muted-foreground/70">
 						Create a <a
 							href="https://console.deepgram.com/"
 							target="_blank"
 							rel="noreferrer"
 							className="underline underline-offset-2 hover:text-foreground"
-						>Deepgram API key</a> with the Member role or higher, then add it above.
+						>Deepgram API key</a> with the Member role or higher, then add it above. Or connect a custom transcription endpoint (such as a local llama.cpp server) below.
 					</p>
 				</>}
 			</SettingsGroup>)}
@@ -737,6 +829,197 @@ function CustomEndpointRow({
 					{line}
 				</span>
 			</button>
+		</div>
+	);
+}
+
+/** The dictation STT endpoint's status row (shown once configured); clicking
+ *  re-opens the editor — the same interaction as the chat endpoint's row. */
+function SttEndpointRow({
+	status,
+	expanded,
+	onToggle,
+}: {
+	status: SttEndpointStatus;
+	expanded: boolean;
+	onToggle: () => void;
+}) {
+	const line = `${status.baseUrl} · ${status.authMode === "keyless" ? "keyless" : status.keyPresent ? "API key" : "API key missing"}`;
+	return (
+		<div data-testid="dictation-endpoint-row">
+			<button
+				type="button"
+				data-testid="dictation-endpoint-row-btn"
+				aria-expanded={expanded}
+				onClick={onToggle}
+				className="flex w-full items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left cursor-pointer transition-colors hover:bg-accent/50"
+			>
+				<span className="font-ui text-xs text-foreground">Custom transcription endpoint</span>
+				<span data-testid="dictation-endpoint-status" className="max-w-[60%] truncate font-mono text-[11px] text-muted-foreground">
+					{line}
+				</span>
+			</button>
+		</div>
+	);
+}
+
+/** The dictation STT endpoint's connect editor (custom STT endpoint change,
+ *  task 5.1): base URL + keyless/API-key → POST /api/stt/endpoint, mirroring
+ *  the chat custom endpoint's validation rules and key re-consent semantics
+ *  verbatim — minus the model-discovery machinery (shape-only validation, no
+ *  probe; the resolver and transcription proxy read fresh at use time). */
+function SttEndpointEditor({
+	active = true,
+	revision0, authMode0, keySource0, keyReuseRequired0, baseUrl0,
+	keyPresent: initialKeyPresent,
+	onSaved,
+	onReload,
+	onCancel,
+	onDelete,
+}: {
+	active?: boolean;
+	revision0: string;
+	authMode0: "keyless" | "apiKey";
+	keySource0: "env" | "file" | "none";
+	keyReuseRequired0: boolean;
+	baseUrl0: string;
+	keyPresent: boolean;
+	onSaved: () => void | Promise<void>;
+	onReload: () => void | Promise<void>;
+	onCancel: () => void;
+	onDelete?: (revision: string) => Promise<string | null>;
+}) {
+	const baseUrlRef = useRef<HTMLInputElement>(null);
+	const interactions = useOptionalInteractionLayers();
+	useEffect(() => {
+		if (active && isInteractionScopeEligible(baseUrlRef.current, interactions)) baseUrlRef.current?.focus();
+	}, [active, interactions]);
+	const [revision, setRevision] = useState(revision0);
+	const [authMode, setAuthMode] = useState(authMode0);
+	const [keySource, setKeySource] = useState(keySource0);
+	const [keyPresent, setKeyPresent] = useState(initialKeyPresent);
+	const [keyReuseRequired, setKeyReuseRequired] = useState(keyReuseRequired0);
+	const [authLoading, setAuthLoading] = useState(false);
+	const [reuseKey, setReuseKey] = useState(false);
+	// The chat editor's auth-inspect effect verbatim: selecting API-key mode
+	// re-reads the effective key's state (env-owned keys clear the paste box —
+	// they cannot be replaced through the UI).
+	useEffect(() => {
+		if (authMode !== "apiKey") return;
+		let cancelled = false;
+		setAuthLoading(true);
+		readSttEndpoint(true).then((status) => {
+			if (cancelled) return;
+			setKeySource(status.keySource);
+			setKeyPresent(status.keyPresent);
+			setKeyReuseRequired(status.keyReuseRequired);
+			if (status.keySource === "env") setKey("");
+		}).catch(() => { if (!cancelled) setError("Unable to inspect effective key. Reload configuration and retry."); })
+			.finally(() => { if (!cancelled) setAuthLoading(false); });
+		return () => { cancelled = true; };
+	}, [authMode]);
+	const [baseUrl, setBaseUrl] = useState(baseUrl0);
+	const [key, setKey] = useState("");
+	const [keyTouched, setKeyTouched] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const changedTarget = normalizeBaseUrl(baseUrl) !== normalizeBaseUrl(baseUrl0);
+	const canConnect = Boolean(baseUrl.trim()) && (authMode === "keyless" || (!authLoading && ((Boolean(key.trim()) && keySource !== "env") || (keyPresent && (!(changedTarget || keyReuseRequired) || reuseKey)))));
+
+	async function save() {
+		if (busy || !canConnect) return;
+		setBusy(true);
+		setError(null);
+		const res = await fetch("/api/stt/endpoint", {
+			method: "POST",
+			headers: { "content-type": "application/json", "if-match": revision },
+			body: JSON.stringify({ baseUrl, authMode, reuseKey, ...(authMode === "apiKey" && keyTouched && key.trim() && keySource !== "env" ? { key } : {}) }),
+		}).catch(() => null);
+		if (!res || !res.ok) {
+			const b = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
+			setError(res ? (b?.error ?? `Connect failed (${res.status})`) : "Connect failed. Check your connection.");
+			setBusy(false);
+			return;
+		}
+		setRevision(res.headers.get("etag") ?? revision);
+		await onSaved();
+		setBusy(false);
+	}
+
+	return (
+		<div data-testid="dictation-endpoint-editor" className="flex flex-col gap-2 rounded-sm px-1 py-1.5">
+			<div className="flex items-center gap-2">
+				<span className="shrink-0 font-ui text-xs text-foreground">Custom transcription endpoint</span>
+				<input
+					ref={baseUrlRef}
+					type="text"
+					value={baseUrl}
+					onChange={(e) => setBaseUrl(e.target.value)}
+					placeholder="Base URL, e.g. http://localhost:8080"
+					aria-label="Dictation transcription endpoint base URL"
+					data-testid="dictation-endpoint-baseurl-input"
+					disabled={busy}
+					autoFocus={active}
+					className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+				/>
+			</div>
+			<label className="flex items-center gap-2 text-xs">Authentication
+				<select aria-label="Dictation transcription endpoint authentication" data-testid="dictation-endpoint-auth-mode" value={authMode} disabled={busy} onChange={(e) => { setAuthMode(e.target.value as "keyless" | "apiKey"); setReuseKey(false); }}>
+					<option value="keyless">Keyless</option><option value="apiKey">API key</option>
+				</select>
+			</label>
+			{authMode === "apiKey" && keySource === "env" && <p className="text-[11px] text-muted-foreground" data-testid="dictation-endpoint-env-owned">Environment supplies the effective key. Change the environment to replace it.</p>}
+			{authMode === "apiKey" && keyPresent && (changedTarget || keyReuseRequired) && <label className="text-[11px]"><input type="checkbox" data-testid="dictation-endpoint-reuse-key" checked={reuseKey} onChange={(e) => setReuseKey(e.target.checked)} /> Allow reuse of the effective existing key for this URL</label>}
+			<div className="flex items-center gap-2">
+				{authMode === "apiKey" && <input
+					type="password"
+					value={key}
+					onChange={(e) => {
+						setKey(e.target.value);
+						setKeyTouched(true);
+					}}
+					placeholder={keyPresent ? "Leave blank to keep effective key" : "API key"}
+					aria-label="Dictation transcription endpoint API key"
+					data-testid="dictation-endpoint-key-input"
+					disabled={busy || keySource === "env"}
+					className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+				/>}
+				<button
+					type="button"
+					onClick={() => void save()}
+					disabled={busy || !canConnect}
+					data-testid="dictation-endpoint-save"
+					className="shrink-0 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline"
+				>
+					{busy ? "Connecting…" : "Connect"}
+				</button>
+				<button
+					type="button"
+					onClick={onCancel}
+					disabled={busy}
+					data-testid="dictation-endpoint-cancel"
+					className="shrink-0 text-xs text-muted-foreground/70 underline-offset-2 hover:text-foreground hover:underline"
+				>
+					Cancel
+				</button>
+				{onDelete && baseUrl0.trim() && (
+					<button
+						type="button"
+						onClick={async () => { setBusy(true); const err = await onDelete(revision); if (err) setError(err); setBusy(false); }}
+						disabled={busy}
+						data-testid="dictation-endpoint-delete"
+						className="shrink-0 text-xs text-muted-foreground/70 underline-offset-2 hover:text-error hover:underline"
+					>
+						Disconnect
+					</button>
+				)}
+			</div>
+			{error && <button type="button" data-testid="dictation-endpoint-reload" onClick={() => void onReload()} className="text-left text-xs underline">Reload configuration</button>}
+			{error && (
+				<p role="alert" data-testid="dictation-endpoint-error" className="text-xs text-error">
+					{error}
+				</p>
+			)}
 		</div>
 	);
 }

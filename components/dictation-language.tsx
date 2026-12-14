@@ -9,20 +9,31 @@ import { SettingsMenuTrigger, SettingsRow } from "@/components/settings/controls
 import { SearchMenuList } from "@/components/settings/search-menu-list";
 import { useDictationActive } from "@/components/dictation-state";
 import { useDictationLanguage } from "@/components/dictation-preference";
+import { useDictationStatus } from "@/components/dictation-status";
 
 type LanguagePreference = ReturnType<typeof useDictationLanguage>;
+
+/** The language row's provider context (custom STT endpoint change,
+ *  task 5.2): the Nova-3 list is unchanged — it stays the Deepgram picker's
+ *  language set — but when the custom endpoint is the ACTIVE provider the
+ *  hint says the truth: the language rides the transcription request and
+ *  the endpoint's model decides interpretation. */
+const LANGUAGE_HINT_NOTE = " (passed through to the endpoint; the model decides interpretation)";
 
 export function DictationLanguageSetting() {
 	const preference = useDictationLanguage();
 	const active = useDictationActive();
+	const { status } = useDictationStatus();
+	const passthrough = status?.provider === "custom";
 	return <SettingsRow label="Language" testid="row-dictation-language" dimmed={active}>
-		<DictationLanguagePicker preference={preference} disabled={active} />
+		<DictationLanguagePicker preference={preference} disabled={active} passthrough={passthrough} />
 	</SettingsRow>;
 }
 
-function DictationLanguagePicker({ preference, disabled }: {
+function DictationLanguagePicker({ preference, disabled, passthrough }: {
 	preference: LanguagePreference;
 	disabled: boolean;
+	passthrough: boolean;
 }) {
 	const { language, saving, error, load, save } = preference;
 	const [open, setOpen] = useState(false);
@@ -52,7 +63,7 @@ function DictationLanguagePicker({ preference, disabled }: {
 	};
 
 	return <>
-		<Hint label={error ?? `Dictation language: ${label}`} side="top">
+		<Hint label={error ?? `Dictation language: ${label}${passthrough ? LANGUAGE_HINT_NOTE : ""}`} side="top">
 			<SettingsMenuTrigger
 				ref={triggerRef}
 				value={label}

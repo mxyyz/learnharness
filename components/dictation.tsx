@@ -6,7 +6,8 @@ import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { Hint } from "@/components/ui/hint";
 import { STT_MAX_RUN_MS, deepgramListenUrl, wrapWavPcm16, type DictationLanguage, type SttProviderId, type SttStatus } from "@/src/core";
 import { useDictationLanguage } from "@/components/dictation-preference";
-import { useDictationStatus } from "@/components/dictation-status";
+import { DICTATION_ENDPOINT_KEY, DICTATION_ENDPOINT_MISSING, DICTATION_ENDPOINT_ROW, missingSttLine, useDictationStatus } from "@/components/dictation-status";
+export { DICTATION_ENDPOINT_MISSING, DICTATION_ENDPOINT_KEY, DICTATION_ENDPOINT_ROW } from "@/components/dictation-status";
 import { setDictationActive } from "@/components/dictation-state";
 import { dispatchFocusedPluginShortcut } from "@/components/plugin-input-focus";
 export { isDictationActive } from "@/components/dictation-state";
@@ -111,22 +112,10 @@ export const DEEPGRAM_KEY_ID = "DEEPGRAM_API_KEY";
  * instead. Exported for pins; the errored idle button's click recognizes
  * it and deep-links Settings → Keys → the Deepgram row. The custom
  * endpoint's unavailability lines follow the same discipline (task 4.4)
- * and deep-link the Dictation endpoint editor instead. */
+ * and deep-link the Dictation endpoint editor instead — all re-exported
+ * from the status module beside the kinds they answer. */
 export const DICTATION_KEYLESS = "Dictation needs a Deepgram key";
 export const DICTATION_ACTIVE_ELSEWHERE = "Dictation is active elsewhere";
-export const DICTATION_ENDPOINT_MISSING = "Dictation needs an endpoint";
-export const DICTATION_ENDPOINT_KEY = "The dictation endpoint needs its API key";
-/** The Keys-section deep-link target for the Dictation endpoint editor —
- * the synthetic row id the settings surface unfolds on arrival (task 5.1). */
-export const DICTATION_ENDPOINT_ROW = "dictation-endpoint";
-
-/** Map the status route's machine-readable missing kind to the client line
- *  (the route's reason is server-authored prose, not a UI label). */
-function missingLine(missing: SttStatus["missing"]): string {
-	if (missing === "endpoint") return DICTATION_ENDPOINT_MISSING;
-	if (missing === "endpoint-key") return DICTATION_ENDPOINT_KEY;
-	return DICTATION_KEYLESS;
-}
 
 // Mounted controllers do not claim capture. Only start() acquires the single
 // window-wide owner, synchronously, before settings/mic/token awaits.
@@ -650,7 +639,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		}
 		if (gen !== genRef.current) return;
 		if (!status.available || status.provider === null) {
-			setError(missingLine(status.missing));
+			setError(missingSttLine(status.missing));
 			cleanup();
 			return;
 		}

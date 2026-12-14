@@ -40,30 +40,40 @@ async function fixture(failRead = false) {
 	Object.defineProperty(doc, "activeElement", { get: () => active });
 	Object.assign(doc, { oninput: null });
 	Object.assign(win, { innerWidth: 1280, innerHeight: 900 });
+// Radix's positioning (tooltips, menus) reads computed styles; linkedom
+// ships none, so a permissive stand-in keeps those paths alive in tests.
+Object.defineProperty(win, "getComputedStyle", { configurable: true, value: () => ({ getPropertyValue: () => "" }) });
 	win.HTMLElement.prototype.focus = function () { active = this; };
 	win.HTMLElement.prototype.scrollIntoView = () => {};
 	win.HTMLElement.prototype.getBoundingClientRect = () => ({ top: 200, bottom: 230, left: 400, right: 500, width: 100, height: 30, x: 400, y: 200, toJSON() {} });
 	const state = {
 		record: { version: 1, dictation: { language: "en" } } as UserSettings,
-		writes: [] as string[], failWrite: false, outerEscapes: 0,
+		writes: [] as string[], bodies: [] as Record<string, unknown>[],
+		failWrite: false, outerEscapes: 0,
 		failRead,
 		keys: [] as AuthKeyStatus[],
 		nextWrite: undefined as Promise<Response> | undefined,
+		status: { available: true, provider: "deepgram", reason: "dictation provider: deepgram (auto)", missing: null } as unknown,
+		endpoint: { baseUrl: "", authMode: "keyless", keyPresent: false, keySource: "none", keyReuseRequired: false } as unknown,
 	};
 	const previous = new Map<string, PropertyDescriptor | undefined>();
 	for (const [name, value] of Object.entries({
 		React, window: win, document: doc, Element: win.Element, HTMLElement: win.HTMLElement,
 		HTMLInputElement: win.HTMLInputElement, HTMLTextAreaElement: win.HTMLTextAreaElement,
+		Node: win.Node,
 		Event: win.Event, CustomEvent: win.CustomEvent, IS_REACT_ACT_ENVIRONMENT: true,
 		ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
 		requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0),
 		cancelAnimationFrame: clearTimeout,
 		fetch: async (url: string, init?: RequestInit) => {
 			if (url === "/api/keys") return Response.json({ keys: state.keys, providers: [] });
+			if (url === "/api/stt/status") return Response.json(state.status);
+			if (url === "/api/stt/endpoint") return Response.json(state.endpoint);
 			if (url === "/api/settings") return state.failRead ? Response.json({}, { status: 500 }) : Response.json({ settings: state.record });
 			assert.equal(url, "/api/settings/dictation");
 			const body = JSON.parse(init!.body as string);
 			state.writes.push(body.language);
+			state.bodies.push(body);
 			if (state.nextWrite) { const next = state.nextWrite; state.nextWrite = undefined; return next; }
 			if (state.failWrite) return Response.json({}, { status: 500 });
 			state.record = { ...state.record, dictation: body };
@@ -223,6 +233,116 @@ test("capture locks the row and dismisses an open language menu until capture en
 	assert(menu());
 });
 
+/** The provider pin row (task 5.1): the search-engine row's discipline —
+ *  collapsed menu, honest per-provider marks, whole-section writes. */
+const providerTrigger = () => byTest("dictation-provider");
+const providerMenu = () => document.querySelector('[data-testid="dictation-provider-menu"]');
+const waitForProvider = async (condition: () => boolean, description: string) => {
+	for (let i = 0; i < 50; i++) {
+		if (condition()) return;
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+	}
+	assert.ok(condition(), description);
+};
+
+test("the pin menu shows honest marks and composes the whole section on every pick", async () => {
+	const f = await fixture();
+	f.state.keys = [{
+		id: "DEEPGRAM_API_KEY", info: AUTH_KEYS.find((key) => key.id === "DEEPGRAM_API_KEY")!,
+		present: true, masked: "…test (32 chars)", source: "file", shadowedByEnv: false,
+	}];
+	f.state.record.dictation = { language: "en", provider: "deepgram" };
+	await act(async () => { notifySettingsSaved("dictation"); });
+	const { DictationProviderSetting } = await import("../components/dictation-provider.tsx");
+	await f.render(<DictationProviderSetting deepgramKeyPresent endpointConfigured={false} />);
+	assert.match(providerTrigger().textContent!, /Deepgram/, "a stored pin shows the provider's label");
+	await click(providerTrigger());
+	assert(providerMenu());
+	// The marks are per-provider truth: Deepgram live (key present), custom
+	// not configured (no endpoint stored).
+	assert.match(byTest("dictation-provider-deepgram")!.textContent!, /Deepgram/);
+	assert.match(byTest("dictation-provider-deepgram")!.textContent!, /✓ connected/);
+	assert.match(byTest("dictation-provider-custom")!.textContent!, /· not configured/);
+	await click(byTest("dictation-provider-custom"));
+	await waitForProvider(() => providerTrigger().textContent!.includes("Custom endpoint"), "the pick confirms and relabels the trigger");
+	assert.deepEqual(f.state.bodies.at(-1), { language: "en", provider: "custom" }, "the pick composes language + pin");
+	// Back to automatic: the pin is REMOVED from the body (the resting state).
+	await click(providerTrigger());
+	await click(byTest("dictation-provider-auto"));
+	await waitForProvider(() => providerTrigger().textContent!.includes("Automatic"), "auto relabels the trigger");
+	assert.deepEqual(f.state.bodies.at(-1), { language: "en" }, "auto drops the pin key entirely");
+	assert.equal("provider" in (f.state.bodies.at(-1) ?? {}), false);
+});
+
+test("a configured endpoint flips the custom mark and the row hint carries the live reason", async () => {
+	const f = await fixture();
+	f.state.record.dictation = { language: "en", provider: "custom" };
+	f.state.endpoint = { baseUrl: "http://localhost:8080", authMode: "keyless", keyPresent: false, keySource: "none", keyReuseRequired: false };
+	f.state.status = { available: true, provider: "custom", reason: "dictation provider: custom (auto)", missing: null };
+	await act(async () => { notifySettingsSaved("dictation"); });
+	const { DictationProviderSetting } = await import("../components/dictation-provider.tsx");
+	await f.render(<DictationProviderSetting deepgramKeyPresent={false} endpointConfigured />);
+	await click(providerTrigger());
+	assert.match(byTest("dictation-provider-custom")!.textContent!, /✓ connected/);
+	assert.match(byTest("dictation-provider-deepgram")!.textContent!, /· not configured/);
+	const hint = [...byTest("row-dictation-provider").querySelectorAll("span")].find((span) => (span.textContent ?? "").includes("dictation provider"));
+	assert.ok(hint, "the row hint renders");
+	assert.match(hint!.textContent!, /dictation provider: custom/, "the hint is the resolver's live reason");
+});
+
+test("capture dims and locks the provider row like the language row", async () => {
+	const f = await fixture();
+	const { DictationProviderSetting } = await import("../components/dictation-provider.tsx");
+	await f.render(<DictationProviderSetting deepgramKeyPresent endpointConfigured={false} />);
+	assert.equal(providerTrigger().disabled, false);
+	await click(providerTrigger());
+	await act(async () => { setDictationActive(true); });
+	assert.equal(providerTrigger().disabled, true);
+	assert.match(byTest("row-dictation-provider").className, /opacity-40/);
+	assert.equal(providerMenu(), null, "an open pin menu dismisses on capture");
+	await act(async () => { setDictationActive(false); });
+	assert.equal(providerTrigger().disabled, false);
+	await click(providerTrigger());
+	assert(providerMenu());
+});
+
+test("with no provider configured the pin is inert and the marks say so", async () => {
+	const f = await fixture();
+	const { DictationProviderSetting } = await import("../components/dictation-provider.tsx");
+	await f.render(<DictationProviderSetting deepgramKeyPresent={false} endpointConfigured={false} />);
+	assert.equal(providerTrigger().disabled, true, "nothing to pin while nothing is configured");
+	assert.match(byTest("row-dictation-provider").className, /opacity-40/);
+	await click(providerTrigger());
+	assert.equal(providerMenu(), null, "the inert row never opens its menu");
+});
+
+test("the language hint gains the pass-through note only while the custom provider is active (5.2)", async () => {
+	const f = await fixture();
+	const focus = async (element: HTMLElement) => {
+		await act(async () => {
+			element.focus();
+			// linkedom never fires focusin natively; React's onFocus delegates it.
+			element.dispatchEvent(new window.Event("focusin", { bubbles: true }));
+		});
+	};
+	// Deepgram active (the fixture default): no note in the tooltip.
+	f.state.status = { available: true, provider: "deepgram", reason: "dictation provider: deepgram (auto)", missing: null };
+	await act(async () => { notifySettingsSaved("dictation"); });
+	await focus(trigger());
+	let tooltip = document.querySelector('[role="tooltip"]');
+	assert.ok(tooltip, "the language tooltip opens on focus");
+	assert.equal((tooltip!.textContent ?? "").includes("passed through to the endpoint"), false, "Nova-3 wording unchanged under Deepgram");
+	// Custom active: the note appears.
+	f.state.status = { available: true, provider: "custom", reason: "dictation provider: custom (auto)", missing: null };
+	await act(async () => { notifySettingsSaved("dictation"); });
+	await focus(trigger());
+	tooltip = document.querySelector('[role="tooltip"]');
+	assert.ok(tooltip);
+	assert.match(tooltip!.textContent!, /passed through to the endpoint/);
+	assert.match(tooltip!.textContent!, /the model decides interpretation/);
+});
+
+
 for (const source of ["none", "file", "env"] as const) test(`Language is below the full key row for ${source}-owned keys, including editing`, async () => {
 	const f = await fixture();
 	f.state.keys = [{
@@ -236,8 +356,10 @@ for (const source of ["none", "file", "env"] as const) test(`Language is below t
 	const rows = group.lastElementChild!.children;
 	assert.equal(rows[0]!.getAttribute("data-testid"), "key-deepgram_api_key");
 	assert.equal(rows[1]!.getAttribute("data-testid"), "row-dictation-language");
-	assert.equal(rows[2]!.getAttribute("data-testid"), "dictation-setup-hint");
-	assert.equal(byTest("dictation-setup-hint").textContent, "Create a Deepgram API key with the Member role or higher, then add it above.");
+	assert.equal(rows[2]!.getAttribute("data-testid"), "row-dictation-provider");
+	assert.equal(rows[3]!.getAttribute("data-testid"), "dictation-endpoint-add-row", "the unconfigured endpoint's connect affordance sits between the pin and the hint");
+	assert.equal(rows[4]!.getAttribute("data-testid"), "dictation-setup-hint");
+	assert.equal(byTest("dictation-setup-hint").textContent, "Create a Deepgram API key with the Member role or higher, then add it above. Or connect a custom transcription endpoint (such as a local llama.cpp server) below.");
 	assert.match(byTest("dictation-setup-hint").className, /text-muted-foreground/);
 	assert.equal(byTest("dictation-setup-hint").querySelector("a")!.href, "https://console.deepgram.com/");
 	assert.equal(byTest("dictation-setup-hint").querySelector("a")!.textContent, "Deepgram API key");

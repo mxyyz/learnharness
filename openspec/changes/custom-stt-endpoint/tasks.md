@@ -28,8 +28,8 @@
 
 ## 5. Settings UI
 
-- [ ] 5.1 Add the provider pin/status row (live reason line, mirroring the search engine row) and the custom-endpoint editor (base URL, keyless/API-key, optional key with re-consent on URL change, saving through `POST /api/stt/endpoint`) to the Providers → Dictation group in `components/settings/keys-section.tsx`; the language and pin rows compose the whole `{language, provider}` section on every PUT (the search-row pattern — `custom` stays server-managed), and verify section tests cover save, validation errors, URL-change key consent, and the updated setup hint
-- [ ] 5.2 Adjust the language row labeling for provider context (Nova-3 list unchanged, pass-through note) and verify the dictation-language tests still pass
+- [x] 5.1 Add the provider pin/status row (live reason line, mirroring the search engine row) and the custom-endpoint editor (base URL, keyless/API-key, optional key with re-consent on URL change, saving through `POST /api/stt/endpoint`) to the Providers → Dictation group in `components/settings/keys-section.tsx`; the language and pin rows compose the whole `{language, provider}` section on every PUT (the search-row pattern — `custom` stays server-managed), and verify section tests cover save, validation errors, URL-change key consent, and the updated setup hint
+- [x] 5.2 Adjust the language row labeling for provider context (Nova-3 list unchanged, pass-through note) and verify the dictation-language tests still pass
 
 ## 6. Documentation and integration
 

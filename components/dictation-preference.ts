@@ -3,11 +3,16 @@
 import { useSyncExternalStore } from "react";
 import {
 	FACTORY_SETTINGS, isDictationLanguage, sanitizeUserSettings,
-	type DictationLanguage, type UserSettings,
+	type DictationLanguage, type SttProviderId, type UserSettings,
 } from "@/src/core";
 import { notifySettingsSaved, onSettingsSaved } from "@/components/settings-signal";
 
-const INITIAL = { language: undefined as DictationLanguage | undefined, saving: false, error: null as string | null };
+const INITIAL = {
+	language: undefined as DictationLanguage | undefined,
+	provider: undefined as SttProviderId | undefined,
+	saving: false,
+	error: null as string | null,
+};
 
 /** One confirmed preference and one write in flight, shared by every surface.
  * The factory keeps transport tests isolated without a second persistence path.
@@ -40,8 +45,9 @@ export function createDictationLanguageStore(request: typeof fetch, saved: () =>
 				if (body.settings !== null && record === null) throw new Error();
 				if (version !== revision) return getLanguage();
 				const language = record?.dictation?.language ?? FACTORY_SETTINGS.dictation.language;
+				const provider = record?.dictation?.provider;
 				needsRead = false;
-				publish({ language, error: null });
+				publish({ language, provider, error: null });
 				return language;
 			} catch {
 				if (version !== revision) return getLanguage();
@@ -55,7 +61,12 @@ export function createDictationLanguageStore(request: typeof fetch, saved: () =>
 		return reading;
 	}
 
-	function save(language: DictationLanguage): Promise<boolean> {
+	/** PUT the whole `{language, provider}` section (custom STT endpoint
+	 *  change, task 5.1): the section is replace-whole, so every writer
+	 *  composes the COMPLETE section from held state — a language-only body
+	 *  would silently wipe the pin (the search-row pattern's exact reason).
+	 *  `custom` is server-managed and never rides a settings PUT. */
+	function putSection(section: { language: DictationLanguage; provider?: SttProviderId }): Promise<boolean> {
 		// A different selection must never inherit the previous write's success.
 		if (writing || snapshot.language === undefined) return Promise.resolve(false);
 		revision++;
@@ -64,18 +75,20 @@ export function createDictationLanguageStore(request: typeof fetch, saved: () =>
 			try {
 				const res = await request("/api/settings/dictation", {
 					method: "PUT", headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ language }),
+					body: JSON.stringify(section),
 				});
 				if (!res.ok) throw new Error();
 				const body = await res.json() as { settings: UserSettings };
 				const confirmed = body.settings?.dictation?.language;
 				if (!isDictationLanguage(confirmed)) throw new Error();
+				const confirmedProvider = body.settings?.dictation?.provider;
+				if (section.provider !== undefined && confirmedProvider !== section.provider) throw new Error();
 				needsRead = false;
-				publish({ language: confirmed, error: null });
+				publish({ language: confirmed, provider: confirmedProvider, error: null });
 				saved();
 				return true;
 			} catch {
-				publish({ error: "Could not save dictation language. Try again." });
+				publish({ error: "Could not save dictation settings. Try again." });
 				return false;
 			} finally {
 				writing = null;
@@ -84,6 +97,20 @@ export function createDictationLanguageStore(request: typeof fetch, saved: () =>
 		});
 		publish({ saving: true, error: null });
 		return writing;
+	}
+
+	function save(language: DictationLanguage): Promise<boolean> {
+		return putSection({ language, ...(snapshot.provider ? { provider: snapshot.provider } : {}) });
+	}
+
+	/** The provider pin (task 5.1): null = the pin is REMOVED (auto —
+	 *  Deepgram first, the schema's resting state), mirroring the
+	 *  search-engine pin's write side. */
+	function savePin(provider: SttProviderId | null): Promise<boolean> {
+		return putSection({
+			language: snapshot.language!,
+			...(provider === null ? {} : { provider }),
+		});
 	}
 
 	async function getLanguage(): Promise<DictationLanguage> {
@@ -96,7 +123,7 @@ export function createDictationLanguageStore(request: typeof fetch, saved: () =>
 	}
 
 	return {
-		load, save, getLanguage,
+		load, save, savePin, getLanguage,
 		getSnapshot: () => snapshot,
 		getServerSnapshot: () => INITIAL,
 		subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -128,5 +155,5 @@ function subscribe(listener: () => void) {
 
 export function useDictationLanguage() {
 	const snapshot = useSyncExternalStore(subscribe, store.getSnapshot, store.getServerSnapshot);
-	return { ...snapshot, load: store.load, save: store.save, getLanguage: store.getLanguage };
+	return { ...snapshot, load: store.load, save: store.save, savePin: store.savePin, getLanguage: store.getLanguage };
 }

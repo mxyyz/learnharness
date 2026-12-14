@@ -80,6 +80,28 @@ const store = createDictationStatusStore((...args) => fetch(...args));
 let readers = 0;
 let stopSignals: (() => void) | undefined;
 
+/** The Keys-section deep-link target for the Dictation endpoint editor —
+ *  the synthetic row id the settings surface unfolds on arrival (task 5.1).
+ *  Defined here (not in dictation.tsx) so the settings surface can import it
+ *  without a cycle through the settings dialog. */
+export const DICTATION_ENDPOINT_ROW = "dictation-endpoint";
+
+/** The client-authored honest lines for the missing kinds (task 4.4) —
+ *  short truth, not the route's dev-speak prose. The idle control shows
+ *  these on a refused start and deep-links by kind. The Deepgram line stays
+ *  in dictation.tsx (the zero-keys wave's seam); the endpoint lines live
+ *  beside the kinds they answer. */
+export const DICTATION_ENDPOINT_MISSING = "Dictation needs an endpoint";
+export const DICTATION_ENDPOINT_KEY = "The dictation endpoint needs its API key";
+
+/** Map the status route's machine-readable missing kind to the client line
+ *  (the route's reason is server-authored prose, not a UI label). Pure. */
+export function missingSttLine(missing: SttStatus["missing"]): string {
+	if (missing === "endpoint") return DICTATION_ENDPOINT_MISSING;
+	if (missing === "endpoint-key") return DICTATION_ENDPOINT_KEY;
+	return "Dictation needs a Deepgram key";
+}
+
 function subscribe(listener: () => void) {
 	const off = store.subscribe(listener);
 	if (readers++ === 0) {
