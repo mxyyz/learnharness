@@ -81,7 +81,11 @@ export function resolveExpandByDefault(stored: AppearanceSettings["expandByDefau
 /** The concrete view: every knob resolved, no absent fields. */
 export interface EffectiveSettings {
 	general: Required<GeneralSettings>;
-	dictation: Required<DictationSettings>;
+	/** Language concrete (factory default when absent); the provider pin and
+	 *  the custom endpoint config are passthrough deltas as stored (custom
+	 *  STT endpoint change, 2026-12-14) — provider resolution (pin → auto →
+	 *  unavailable) lives in server/stt.ts, where keys are visible. */
+	dictation: Required<Pick<DictationSettings, "language">> & Omit<DictationSettings, "language">;
 	agent: {
 		workerRequestConcurrency: number;
 		models: Record<BackgroundModelRole, EffectiveModelSpec | undefined>;
@@ -208,6 +212,8 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 		},
 		dictation: {
 			language: record?.dictation?.language ?? FACTORY_SETTINGS.dictation.language,
+			...(record?.dictation?.provider !== undefined ? { provider: record.dictation.provider } : {}),
+			...(record?.dictation?.custom !== undefined ? { custom: record.dictation.custom } : {}),
 		},
 		agent: {
 			workerRequestConcurrency: agent.workerRequestConcurrency ?? FACTORY_SETTINGS.agent.workerRequestConcurrency,

@@ -58,6 +58,57 @@ describe("Nova-3 dictation language contract", () => {
 	});
 });
 
+describe("Dictation provider pin (custom STT endpoint change, 2026-12-14)", () => {
+	it("parses the pin, rejects unknown ids, and never accepts custom from a PUT body", () => {
+		assert.deepEqual(parseDictationSettingsBody({ language: "pl", provider: "custom" }), { ok: true, settings: { language: "pl", provider: "custom" } });
+		assert.deepEqual(parseDictationSettingsBody({ provider: "deepgram" }), { ok: true, settings: { provider: "deepgram" } });
+		assert.deepEqual(parseDictationSettingsBody({ language: "multi" }), { ok: true, settings: { language: "multi" } });
+		for (const value of [null, [], "pl", { provider: "whisper" }, { provider: null }, { provider: 3 }]) {
+			assert.equal(parseDictationSettingsBody(value).ok, false, JSON.stringify(value));
+		}
+		// The endpoint is server-managed (owner decision 2026-12-14): a body's
+		// `custom` is dropped like any unknown key — the stored config is
+		// carried forward by the route, never written from here.
+		assert.deepEqual(
+			parseDictationSettingsBody({ language: "pl", custom: { baseUrl: "http://localhost:8080", authMode: "keyless" } }),
+			{ ok: true, settings: { language: "pl" } },
+		);
+	});
+
+	it("absent pin resolves to auto — language unchanged, no provider, no endpoint", () => {
+		for (const record of [null, { version: 1 }, sanitizeUserSettings({ version: 1, dictation: { language: "pl" } })]) {
+			const resolved = resolveSettings(record);
+			assert.equal(resolved.dictation.language, record?.dictation ? "pl" : "en");
+			assert.equal(resolved.dictation.provider, undefined);
+			assert.equal(resolved.dictation.custom, undefined);
+		}
+	});
+
+	it("stored pins and endpoint config survive sanitize and pass through resolution; junk drops", () => {
+		const nonce = "a1b2c3d4".repeat(4);
+		const record = sanitizeUserSettings({ version: 1, dictation: {
+			language: "pl",
+			provider: "custom",
+			custom: { baseUrl: "http://localhost:8080/", authMode: "keyless", credentialBindingId: nonce, junk: "x" },
+			junk: 1,
+		} });
+		assert.deepEqual(record?.dictation, {
+			language: "pl",
+			provider: "custom",
+			custom: { baseUrl: "http://localhost:8080", authMode: "keyless", credentialBindingId: nonce },
+		});
+		const resolved = resolveSettings(record);
+		assert.equal(resolved.dictation.language, "pl");
+		assert.equal(resolved.dictation.provider, "custom");
+		assert.deepEqual(resolved.dictation.custom, { baseUrl: "http://localhost:8080", authMode: "keyless", credentialBindingId: nonce });
+
+		// Clamp-never-reject on the read side: an invalid pin, URL, authMode
+		// or nonce drops; the section survives.
+		const junk = sanitizeUserSettings({ version: 1, dictation: { language: "pl", provider: "whisper", custom: { baseUrl: "ftp://x", authMode: "digest", credentialBindingId: "zz" } } });
+		assert.deepEqual(junk?.dictation, { language: "pl" });
+	});
+});
+
 const testData = mkdtempSync(path.join(tmpdir(), "lh-dictation-settings-"));
 process.env.LH_DATA_DIR = testData;
 after(() => { rmSync(testData, { recursive: true, force: true }); });
@@ -79,4 +130,18 @@ it("the section route persists language independently and rejects unsupported va
 	}), { params: Promise.resolve({ section: "general" }) });
 	assert.equal(general.status, 200);
 	assert.deepEqual(readSettings(), { ...saved, general: { autoUpdate: true } }, "auto-update cannot erase dictation language");
+});
+
+it("the section PUT carries the server-managed custom endpoint forward untouched (owner decision 2026-12-14)", async () => {
+	const { PUT } = await import("../app/api/settings/[section]/route.ts");
+	const custom = { baseUrl: "http://localhost:8080", authMode: "keyless" as const, credentialBindingId: "a1b2c3d4".repeat(4) };
+	writeSettings({ version: 1, dictation: { language: "pl", custom }, general: { autoUpdate: true } });
+	const res = await PUT(new Request("http://localhost/api/settings/dictation", {
+		method: "PUT", headers: { "Content-Type": "application/json" },
+		// The body's `custom` is a hijack attempt — it must be ignored; only
+		// the endpoint mutation route (POST /api/stt/endpoint) writes custom.
+		body: JSON.stringify({ language: "fr", provider: "deepgram", custom: { baseUrl: "http://elsewhere", authMode: "apiKey" } }),
+	}), { params: Promise.resolve({ section: "dictation" }) });
+	assert.equal(res.status, 200);
+	assert.deepEqual(readSettings()?.dictation, { language: "fr", provider: "deepgram", custom }, "language and pin update; the stored endpoint survives verbatim");
 });

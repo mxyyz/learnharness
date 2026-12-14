@@ -36,6 +36,7 @@ import type { ModelRole } from "../../config.ts";
 import type { ChatSettings } from "./contracts/chat.ts";
 import { isSearchEngineId, type SearchEngineId } from "./search.ts";
 import { isDictationLanguage, type DictationLanguage } from "./dictation.ts";
+import { isSttProviderId, type CustomSttSettings, type SttProviderId } from "./stt.ts";
 import { parseFileAccessSettings, type FileAccessSettings } from "./file-access.ts";
 import { COLOR_OVERRIDE_KEYS, isThemeId, type AppearanceColorOverrides } from "./themes.ts";
 import type { KeyAction } from "./keyboard.ts";
@@ -312,6 +313,16 @@ export function customProviderUsable(
 	return Boolean(cp?.baseUrl);
 }
 
+/** THE single source of "is the custom STT endpoint configured?": a non-empty
+ *  base URL. Key presence is deliberately excluded (keyless local
+ *  transcription servers are allowed); an apiKey-mode endpoint resolves live
+ *  only with its bound key (server/stt.ts). */
+export function customSttUsable(
+	cs: CustomSttSettings | undefined,
+): cs is CustomSttSettings & { baseUrl: string } {
+	return Boolean(cs?.baseUrl);
+}
+
 /** First-run gate (model-slots wave, owner 2026-09-20): the app refuses
  *  to start chats until the user has actively picked all three slots —
  *  there ARE no defaults for 33 providers; a configured app is one whose
@@ -346,6 +357,13 @@ export interface GeneralSettings {
 /** One app-wide dictation preference, shared by every composer. */
 export interface DictationSettings {
 	language?: DictationLanguage;
+	/** The explicit provider pin; absent = auto (Deepgram first, mirroring
+	 *  the search-engine pin). Written through the settings PUT. */
+	provider?: SttProviderId;
+	/** The custom transcription endpoint's non-secret config. Live iff
+	 *  baseUrl is set; written ONLY by the endpoint mutation route (the
+	 *  settings PUT preserves it), like the chat customProvider section. */
+	custom?: CustomSttSettings;
 }
 
 /** Agent settings — everything about the non-conversation machinery. */
@@ -559,7 +577,10 @@ export interface FactorySettings {
 	version: number;
 	agent: Required<Pick<AgentSettings, "workerRequestConcurrency">>;
 	general: Required<GeneralSettings>;
-	dictation: Required<DictationSettings>;
+	/** Only the language has a factory default; the provider pin and the
+	 *  custom endpoint config are pure user state (absent = auto / not
+	 *  configured), resolved where keys are visible (server/stt.ts). */
+	dictation: Required<Pick<DictationSettings, "language">>;
 	appearance: {
 		theme: string;
 		background: string | null;
@@ -766,6 +787,38 @@ function sanitizeCustomProvider(raw: Record<string, unknown>): CustomProviderSet
 	return out;
 }
 
+/** The dictation.custom subsection: the same discipline as
+ *  sanitizeCustomProvider — normalized base URL (invalid → dropped), explicit
+ *  authMode, the server-owned binding nonce. Clamp-never-reject; an empty
+ *  object drops (absence means "not configured", same behavior). */
+function sanitizeCustomStt(raw: Record<string, unknown>): CustomSttSettings | undefined {
+	const out: CustomSttSettings = {};
+	if (typeof raw.credentialBindingId === "string" && /^[a-f0-9]{32}$/.test(raw.credentialBindingId)) out.credentialBindingId = raw.credentialBindingId;
+	if (raw.authMode === "keyless" || raw.authMode === "apiKey") out.authMode = raw.authMode;
+	if (typeof raw.baseUrl === "string") {
+		const base = normalizeBaseUrl(raw.baseUrl);
+		if (base) out.baseUrl = base;
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
+/** The dictation section: the language as before (invalid drops), the
+ *  provider pin (unknown ids drop), and the custom transcription endpoint
+ *  (server-managed — preserved from disk, never written via the settings
+ *  PUT). Clamp-never-reject, like every section sanitizer. */
+function sanitizeDictationSettings(raw: unknown): DictationSettings {
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return {};
+	const r = raw as Record<string, unknown>;
+	const out: DictationSettings = {};
+	if (isDictationLanguage(r.language)) out.language = r.language;
+	if (isSttProviderId(r.provider)) out.provider = r.provider;
+	if (r.custom !== null && typeof r.custom === "object" && !Array.isArray(r.custom)) {
+		const custom = sanitizeCustomStt(r.custom as Record<string, unknown>);
+		if (custom) out.custom = custom;
+	}
+	return out;
+}
+
 function sanitizeBooleanMap(raw: unknown): Record<string, boolean> | undefined {
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
 	const out: Record<string, boolean> = {};
@@ -935,11 +988,7 @@ export function sanitizeUserSettings(raw: unknown): UserSettings | null {
 		out.general = sanitizeGeneral(r.general as Record<string, unknown>);
 	}
 	if (r.dictation !== undefined) {
-		const raw = r.dictation;
-		out.dictation = raw !== null && typeof raw === "object" && !Array.isArray(raw) &&
-			isDictationLanguage((raw as Record<string, unknown>).language)
-			? { language: (raw as DictationSettings).language }
-			: {};
+		out.dictation = sanitizeDictationSettings(r.dictation);
 	}
 	if (r.claudeCode !== undefined) {
 		const raw = r.claudeCode;

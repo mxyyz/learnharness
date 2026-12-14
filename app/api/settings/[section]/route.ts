@@ -30,7 +30,7 @@
  * lands here.
  */
 
-import { isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ChatSettings, type ModelsSettings } from "@/src/core";
+import { isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ChatSettings, type DictationSettings, type ModelsSettings } from "@/src/core";
 import {
 	SETTINGS_SECTIONS,
 	allSegmentPaths,
@@ -132,6 +132,13 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 	// The agent section lands HEALED when orphaned prompt switches were
 	// found above (the healed copy) — after every write the record and
 	// file reality agree.
+	//
+	// The dictation section's custom endpoint (custom STT endpoint change,
+	// owner decision 2026-12-14) is SERVER-MANAGED: the parser drops it
+	// from bodies and this write carries the stored config + binding nonce
+	// forward untouched — the endpoint connects/disconnects only through
+	// POST/DELETE /api/stt/endpoint, exactly like the chat customProvider
+	// section survives every settings PUT.
 	const sectionOut =
 		section === "chat"
 			? clampChatLevel(parsed.settings as ChatSettings, effectiveSettings().models.strong)
@@ -139,7 +146,9 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 				? clampModelsLevels(parsed.settings as ModelsSettings)
 				: section === "agent" && agentHealed
 					? agentHealed
-					: parsed.settings;
+					: section === "dictation" && record.dictation?.custom
+						? { ...(parsed.settings as DictationSettings), custom: record.dictation.custom }
+						: parsed.settings;
 
 	// Read-modify-write ONE section of the record; everything else rides
 	// along untouched (other sections, unknown keys — sanitize preserves).

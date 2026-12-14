@@ -2,15 +2,16 @@
 
 ## 1. Core provider port and settings shapes
 
-- [ ] 1.1 Add the dictation STT provider table and guards to the browser-safe core (provider ids deepgram/custom, pin type, custom-endpoint config type, isX guards) mirroring `src/core/search.ts`, and verify a new core unit test enumerates providers and guards round-trips
-- [ ] 1.2 Extend `DictationSettings` in `src/core/settings.ts` (provider pin + custom endpoint config) and the sanitize/resolution chain, and verify existing settings tests still pass plus new cases for absent-pin defaults
-- [ ] 1.3 Extend `parseDictationSettingsBody` in `src/server/settings-body.ts` with URL validation matching the chat custom provider rules (http/https, no embedded credentials/query/fragment, private networks allowed) and verify settings-body tests pass for valid/invalid bodies
+- [x] 1.1 Add the dictation STT provider table and guards to the browser-safe core (provider ids deepgram/custom, pin type, custom-endpoint config type, isX guards) mirroring `src/core/search.ts`, and verify a new core unit test enumerates providers and guards round-trips
+- [x] 1.2 Extend `DictationSettings` in `src/core/settings.ts` (provider pin + custom endpoint config) and the sanitize/resolution chain, and verify existing settings tests still pass plus new cases for absent-pin defaults
+- [x] 1.3 Extend `parseDictationSettingsBody` in `src/server/settings-body.ts` with the provider pin (`custom` is server-managed by the endpoint route and is dropped from PUT bodies; URL validation lives in the endpoint mutation, task 2.4) and verify settings-body tests pass for valid/invalid bodies
 
 ## 2. Server provider resolution and credentials
 
 - [ ] 2.1 Implement `src/server/stt.ts`: pure `resolveSttProviderFor(pin, deepgramKeyPresent, customConfig, customKeyPresent)` returning provider + honest reason, plus `sttStatus()` reading settings and keys fresh; verify resolver unit tests mirror the search resolver cases (both-present, pinned-missing, none-configured, key-only, endpoint-only)
 - [ ] 2.2 Add the `CUSTOM_STT_API_KEY` auth var and its URL+mode binding following `src/server/custom-provider-auth.ts` / `src/core/custom-provider-auth.ts` (env wins, key never forwarded to a mismatched URL, mismatch disables), and verify binding unit tests mirror the chat custom-provider crash cases
 - [ ] 2.3 Add `GET /api/stt/status` returning the resolved provider + reason and verify a route test covers keyless, endpoint-configured, and pinned-missing states with no key material in any response body
+- [ ] 2.4 Implement the endpoint mutation pair mirroring the chat custom provider: `GET /api/stt/endpoint` (config + key meta + etag; no key material) and `POST/DELETE /api/stt/endpoint` (etag/if-match, URL validation naming the violated rule, re-consent on URL change, env-owns-key, atomic two-store commit with rollback; the settings PUT preserves the stored `custom`), and verify route tests mirror the chat custom-provider crash cases (stale etag, env-owned key, reuse-without-consent, interrupted commit)
 
 ## 3. Transcription proxy route
 
@@ -27,7 +28,7 @@
 
 ## 5. Settings UI
 
-- [ ] 5.1 Add the provider pin/status row (live reason line, mirroring the search engine row) and the custom-endpoint editor (base URL, keyless/API-key, optional key with re-consent on URL change) to the Providers → Dictation group in `components/settings/keys-section.tsx`, and verify section tests cover save, validation errors, URL-change key consent, and the updated setup hint
+- [ ] 5.1 Add the provider pin/status row (live reason line, mirroring the search engine row) and the custom-endpoint editor (base URL, keyless/API-key, optional key with re-consent on URL change, saving through `POST /api/stt/endpoint`) to the Providers → Dictation group in `components/settings/keys-section.tsx`; the language and pin rows compose the whole `{language, provider}` section on every PUT (the search-row pattern — `custom` stays server-managed), and verify section tests cover save, validation errors, URL-change key consent, and the updated setup hint
 - [ ] 5.2 Adjust the language row labeling for provider context (Nova-3 list unchanged, pass-through note) and verify the dictation-language tests still pass
 
 ## 6. Documentation and integration
