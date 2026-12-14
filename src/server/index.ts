@@ -49,6 +49,8 @@ export * from "./search.ts";
 export * from "./stt.ts";
 export * from "./stt-auth.ts";
 export { sttEndpointGet, sttEndpointMutation } from "./stt-http.ts";
+// The batch transcription proxy behind POST /api/stt/transcribe.
+export { sttTranscribe } from "./stt-transcribe.ts";
 export { authStore, AuthStorageError } from "../store/auth.ts";
 export * from "./settings-body.ts";
 export { fileAccessConfigurationError } from "./file-access.ts";

@@ -15,8 +15,8 @@
 
 ## 3. Transcription proxy route
 
-- [ ] 3.1 Implement `POST /api/stt/transcribe`: accept the WAV upload with bounded size, forward as multipart to `<base>/v1/audio/transcriptions` with `response_format=json`, optional bound `Authorization`, and pass-through `language`; parse `text` from the JSON response; verify a route test (mirroring `tests/stt-token-route.test.ts`) covers success, upstream error mapping, unconfigured provider, missing text, and oversized upload refusal
-- [ ] 3.2 Verify no route path returns the stored key: add the masked/absent assertion to the route test suite and grep-check the proxy response shapes
+- [x] 3.1 Implement `POST /api/stt/transcribe`: accept the WAV upload with bounded size, forward as multipart to `<base>/v1/audio/transcriptions` with `response_format=json`, optional bound `Authorization`, and pass-through `language`; parse `text` from the JSON response; verify a route test (mirroring `tests/stt-token-route.test.ts`) covers success, upstream error mapping, unconfigured provider, missing text, and oversized upload refusal
+- [x] 3.2 Verify no route path returns the stored key: add the masked/absent assertion to the route test suite and grep-check the proxy response shapes
 
 ## 4. Renderer batch transport
 
