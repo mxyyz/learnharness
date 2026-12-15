@@ -58,7 +58,9 @@ import { customProviderAvailable, installCustomProviderSource } from "./custom-p
 import { claudeCodeAvailable } from "./claude-code-config.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 import { antigravityAvailable } from "./antigravity-config.ts";
+import { vibeAvailable } from "./vibe-config.ts";
 import { ANTIGRAVITY_PROVIDER } from "../agent/antigravity/constants.ts";
+import { VIBE_PROVIDER } from "../agent/vibe/constants.ts";
 import { CUSTOM_AUTH_BINDING } from "../core/custom-provider-auth.ts";
 
 // Shared HMR-stable provenance lets external CLIs exclude file-only injections
@@ -205,6 +207,7 @@ export function providerKeyPresent(provider: string): boolean {
 	// discovered model list. Neither constitutes a quota/billing verdict.
 	if (provider === CLAUDE_CODE_PROVIDER) return claudeCodeAvailable();
 	if (provider === ANTIGRAVITY_PROVIDER) return antigravityAvailable();
+	if (provider === VIBE_PROVIDER) return vibeAvailable();
 	if (isSubscriptionProvider(provider)) return subscriptionConnected(provider);
 	const info = AUTH_PROVIDER_KEYS.find((p) => p.id === provider);
 	return !info || keyValue(info.envVar) !== undefined || (info.legacyEnvVar !== undefined && keyValue(info.legacyEnvVar) !== undefined);

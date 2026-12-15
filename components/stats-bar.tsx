@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { ANTIGRAVITY_PROVIDER, CLAUDE_CODE_PROVIDER, sessionCacheHitRate, subscriptionLabels, subscriptionLabel, type cliContextWindowOf, type SessionPricing, type TurnUsage } from "@/src/core";
+import { ANTIGRAVITY_PROVIDER, CLAUDE_CODE_PROVIDER, VIBE_PROVIDER, sessionCacheHitRate, subscriptionLabels, subscriptionLabel, type cliContextWindowOf, type SessionPricing, type TurnUsage } from "@/src/core";
 import { formatTokens, formatUsd, planCostLabel, prettyModel } from "@/components/usage-format";
 import { ModelControl, catalogLimits, useModelCatalog } from "@/components/model-picker";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
@@ -13,6 +13,11 @@ export function formatContextMeasurement(tokens: number | null, limit: number | 
 	const numerator = tokens === null ? "?" : formatTokens(tokens);
 	return limit === null ? numerator : `${numerator} / ${formatTokens(limit)}`;
 }
+
+/** The external CLIs bill outside LearnHarness: their turns surface as "CLI".
+ * Context windows are NOT included — vibe reports none (D8 divergence). */
+export const isCliBilledModel = (model: string): boolean =>
+	model.startsWith(`${CLAUDE_CODE_PROVIDER}:`) || model.startsWith(`${ANTIGRAVITY_PROVIDER}:`) || model.startsWith(`${VIBE_PROVIDER}:`);
 
 /** CLI aliases have no global catalog limit: only this session's matching
  * response can supply a denominator. Other providers keep their catalog join. */
@@ -102,7 +107,7 @@ export function StatsBar({
 	// otherwise "—" (never a fake $0.0000).
 	const pricedCount = turns.length - unpriced - subscription;
 	const providers = pricing?.subscriptionProviders ?? subscriptionLabels(turns.map((turn) => turn.model));
-	const cliBilled = turns.some((turn) => turn.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`) || turn.model.startsWith(`${ANTIGRAVITY_PROVIDER}:`));
+	const cliBilled = turns.some((turn) => isCliBilledModel(turn.model));
 	const costLabel = planCostLabel(pricedCount > 0 ? cost : null, cliBilled ? [...providers, "CLI"] : providers);
 
 	return (
@@ -195,7 +200,7 @@ export function StatsBar({
 												</span>
 												<span className="flex shrink-0 items-center gap-2 tabular-nums text-card-foreground">
 													<span className="text-muted-foreground">{turn.steps.length} steps</span>
-													<span>{(turn.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`) || turn.model.startsWith(`${ANTIGRAVITY_PROVIDER}:`)) ? "CLI" : subscriptionLabel(turn.model) ?? (c === null ? "—" : formatUsd(c))}</span>
+													<span>{isCliBilledModel(turn.model) ? "CLI" : subscriptionLabel(turn.model) ?? (c === null ? "—" : formatUsd(c))}</span>
 												</span>
 											</li>
 										);

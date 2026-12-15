@@ -47,6 +47,23 @@ export interface ChatRecord {
 	 * shares one thread. Every main request appends new raw exchanges across
 	 * all threads; already-recorded teacher history is never rewritten. */
 	sideChats?: SideChatThread[];
+	/** The chat's Vibe CLI session UUID (vibe provider only): `--session-id`
+	 * on the chat's first vibe turn, `--resume` after; rotated to a fresh
+	 * UUID on model switch or dead session (the rotation replays the whole
+	 * record, so the conversation survives). Absent on chats that never
+	 * ran vibe — an optional field, so reading old records needs no
+	 * migration and older builds ignore it. */
+	vibeSessionId?: string;
+	/** The CLI thinking word the session was created under (vibe provider
+	 * only, recorded alongside the session id): the CLI accepts `--thinking`
+	 * only on a new session, so a turn whose thinking level maps to a
+	 * different word rotates to a fresh session instead of resuming — the
+	 * same rule as the model. Null = the session was created with no
+	 * `--thinking` flag. Absent on records written before this field: the
+	 * creation-time word is unknown, so the first such turn rotates once
+	 * and re-anchors. An optional field, so reading old records needs no
+	 * migration and older builds ignore it. */
+	vibeSessionThinking?: string | null;
 	/** Schema version. Absence denotes version 1; writes stamp the current
 	 * supported version. Reads refuse records stamped newer than this build
 	 * so a downgraded app cannot rewrite an unsupported record. */

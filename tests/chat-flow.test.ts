@@ -36,6 +36,8 @@ import { buildSubagentSteer } from "../src/core/contracts.ts";
 import { abortTurn, runningTurn, settledTurnResponse } from "../src/server/turn-runs.ts";
 import { chatStore } from "../src/store/chats.ts";
 import { jobStore } from "../src/store/jobs.ts";
+import { CLAUDE_CODE_PROVIDER } from "../src/core/contracts/claude-code.ts";
+import { VIBE_PROVIDER } from "../src/core/contracts/vibe.ts";
 import { buildAnswer, dismissedAnswer, normalizeOptions, resolveCorrect, type QuestionData } from "../src/core/question-core.ts";
 import { danglingQuestionOf, endsInDismissal, needsContinuation, newAnswerResult, newUserMessage } from "../src/core/native-messages.ts";
 import { projectView } from "../src/core/view.ts";
@@ -1042,7 +1044,13 @@ describe("the BYOK turn gate (no factory floor — owner, 2026-09-22)", () => {
 		// one-fs-owner policy) — READ the resolved truth, never write it.
 		// Refusal holds when the chain is empty; a record-carried strong
 		// slot legitimately opens the gate (the chain is honest both ways).
-		const expectRefusal = effectiveSettings().models.strong === null;
+		// A CLI-pinned slot is the third resolved truth: its presence signal
+		// is opt-in + installed binary, and an unprobed CLI in this process
+		// fails closed with the provider_key_missing refusal — the keyless
+		// wording naming the setup, never a key.
+		const strong = effectiveSettings().models.strong;
+		const expectRefusal = strong === null;
+		const cliPinned = strong !== null && (strong.provider === CLAUDE_CODE_PROVIDER || strong.provider === VIBE_PROVIDER);
 
 		const res = await handleChatRequest(post(chat.id, { type: "text", text: "teach me the solar system" }), agentFactory(scriptedTeacher(defaultLesson).engine));
 
@@ -1052,13 +1060,19 @@ describe("the BYOK turn gate (no factory floor — owner, 2026-09-22)", () => {
 			assert.equal(body.code, "models_not_configured");
 			assert.deepEqual(body.missing, ["strong"]);
 			assert.match(body.error, /No model configured/);
+		} else if (cliPinned) {
+			assert.equal(res.status, 503, "an unprobed CLI fails closed at the turn gate");
+			const body = (await res.json()) as { error: string; code: string; provider: string };
+			assert.equal(body.code, "provider_key_missing");
+			assert.equal(body.provider, strong?.provider);
+			assert.match(body.error, /unavailable\. Enable and set it up in Settings → Providers\./u, "a CLI provider has no key: the refusal names the setup, not a key");
 		} else {
 			assert.equal(res.status, 200, "the record's strong slot satisfies the conversation chain");
 			await drainRunning(chat.id);
 		}
 
 		// Either way: no phantom liveness, nothing durable from a refused turn.
-		if (expectRefusal) {
+		if (expectRefusal || cliPinned) {
 			assert.equal(isTurnRunning(chat.id), false, "the refusal never registers a live turn");
 			const saved = chatStore.getChat(chat.id)!;
 			assert.equal(saved.messages.length, 0, "no write-ahead persist before the gate");

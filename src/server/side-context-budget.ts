@@ -33,10 +33,14 @@ export function nativeSideBudget(messages: readonly LhMessage[], modelId: string
 
 export const SIDE_CONTEXT_BUDGET_ERROR = "New side-chat exchanges exceed the selected model's context budget. The tutor paused before sending this request. Completed work and all pending side exchanges have been kept. Retry to let normal compaction free older lesson history, or select a model with a larger context window.";
 
-/** The CLI catalog contains placeholders, not capacity. Use only the latest
- * genuine session report for the selected identity. A Retry may look through
- * recognizable local pre-dispatch failures, but never through a real response
- * without metadata or a compaction boundary. This does not change UI statistics. */
+/** The CLI catalog contains placeholders, not capacity — for CLAUDE CODE
+ * ONLY. Vibe deliberately keeps its plan-catalog window here (design D8:
+ * no session-report twin; the vibe stream stamps no cliContextWindow), so
+ * the generic return below is the authority for it. Use only the latest
+ * genuine session report for the selected identity. A Retry may look
+ * through recognizable local pre-dispatch failures, but never through a
+ * real response without metadata or a compaction boundary. This does not
+ * change UI statistics. */
 export function sideContextWindow(messages: readonly LhMessage[], selected: { provider: string; id: string }, catalogWindow: number | undefined, retry: boolean): number | undefined {
 	if (selected.provider !== CLAUDE_CODE_PROVIDER && selected.provider !== ANTIGRAVITY_PROVIDER) return catalogWindow;
 	const report = cliContextWindowOf(retry ? messages.filter((message) => !isLocalSideBudgetFailure(message, selected.provider, selected.id)) : messages);

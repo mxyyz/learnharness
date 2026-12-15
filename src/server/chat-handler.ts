@@ -10,6 +10,7 @@ import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
 import { connectionBackgroundAllowed as subscriptionBackgroundAllowed, connectionScopeCurrent, isSubscriptionProvider } from "../agent/subscription-connections.ts";
 import { nativeSubscriptionError } from "../agent/subscription-stream.ts";
 import { chatGPTStreamError } from "../agent/chatgpt-stream.ts";
+import { withVibeSession } from "../agent/vibe/stream.ts";
 import { SubscriptionRequestCycle, type SubscriptionDispatchLifecycle } from "../agent/subscription-request-cycle.ts";
 import { reconstructRequestCause } from "../core/native-messages.ts";
 import { createJobRunner } from "../agent/subagents/runner.ts";
@@ -44,6 +45,7 @@ import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
 import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 import { closeLiveAcpSession, verifyAcpResumePrefix } from "../agent/antigravity/acp-agent.ts";
 import { markUnsynchronizedNativePose, nativePoseError, NativePoseSettlementError, settleNativeResume } from "./antigravity-pose.ts";
+import { VIBE_PROVIDER } from "../core/contracts/vibe.ts";
 import {
 	extractionEnabled,
 	graphToolsEnabled,
@@ -102,9 +104,11 @@ import type {CallUsage} from "../core/contracts.ts";
  */
 
 /** Fresh check only at new background-run admission; never cancel a run
- * already in progress when the opt-in is switched off. */
-function connectionBackgroundAllowed(provider: string): boolean {
-	return subscriptionBackgroundAllowed(provider) && ((provider !== CLAUDE_CODE_PROVIDER && provider !== ANTIGRAVITY_PROVIDER) || providerKeyPresent(provider));
+/** Fresh check only at new background-run admission; never cancel a run
+ * already in progress when the opt-in is switched off. Exported for the
+ * admission suites (the vibe/claude-code point-cut is pinned there). */
+export function connectionBackgroundAllowed(provider: string): boolean {
+	return subscriptionBackgroundAllowed(provider) && ((provider !== CLAUDE_CODE_PROVIDER && provider !== ANTIGRAVITY_PROVIDER && provider !== VIBE_PROVIDER) || providerKeyPresent(provider));
 }
 
 function settlementErrorText(error: unknown): string {
@@ -425,6 +429,18 @@ export async function handleChatInput(
 	let compactionEngine: PiEngine;
 	try {
 		conversationEngine = piEngineForSpec(conversation, () => callPurpose.background, lifecycle, retentionForSlot("strong"));
+		// The chat's Vibe CLI session rides the conversation stream only:
+		// --resume after the first vibe turn, rotation on model switch,
+		// thinking change or dead session. Compaction stays one-shot (it
+		// never resumes the chat's CLI session), and a mid-run record loss
+		// must not fail the turn.
+		conversationEngine = { ...conversationEngine, streamFn: withVibeSession(conversationEngine.streamFn, {
+			vibeSession: () => {
+				const chat = stores.chatStore.getChat(chatId);
+				return chat?.vibeSessionId ? { id: chat.vibeSessionId, thinking: chat.vibeSessionThinking } : undefined;
+			},
+			onSession: (id, thinking) => { try { stores.chatStore.saveVibeSession(chatId, id, thinking); } catch { /* the session record is gone; the run continues */ } },
+		}) };
 		compactionEngine = conversation.provider === ANTIGRAVITY_PROVIDER ? conversationEngine : piEngineForSpec(conversation, true, undefined, retentionForSlot("strong"));
 	}
 	catch { return Response.json({ error: conversation.provider === "chatgpt" ? chatGPTStreamError("model catalog") : isSubscriptionProvider(conversation.provider) ? nativeSubscriptionError(conversation.provider, "model catalog") : "The selected model is unavailable." }, { status: 503 }); }
