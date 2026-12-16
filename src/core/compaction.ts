@@ -40,7 +40,8 @@ import { COMPACTED_HISTORY_HEADER } from "./contracts/chat.ts";
 import type { LhMessage, LhMarkerMessage } from "./native-messages.ts";
 import { newMessageId } from "./native-messages.ts";
 import { ANTIGRAVITY_PROVIDER } from "./contracts/antigravity.ts";
-import { antigravityContextUsed } from "./context-usage.ts";
+import { VIBE_PROVIDER } from "./contracts/vibe.ts";
+import { antigravityContextUsed, vibeContextUsed } from "./context-usage.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model, ToolResultMessage, SystemMessage } from "@earendil-works/pi-ai";
 
@@ -170,7 +171,9 @@ export function lastAssistantUsageIndex(
 
 function assistantContextTokens(message: AssistantMessage & Pick<LhMessage, "cliContextUsed">, requestProvider?: string): number {
 	// Native occupancy describes ACP's own history, not another request's
-	// replay. All other routes use the original usage-bucket estimator.
+	// replay; the vibe gauge is the CLI session's own journal reading (D2).
+	// All other routes use the original usage-bucket estimator.
+	if (requestProvider === VIBE_PROVIDER && message.provider === VIBE_PROVIDER) return vibeContextUsed(message) ?? calculateContextTokens(message.usage ?? {});
 	return requestProvider === ANTIGRAVITY_PROVIDER && message.provider === ANTIGRAVITY_PROVIDER
 		? antigravityContextUsed(message) ?? 0
 		: calculateContextTokens(message.usage ?? {});

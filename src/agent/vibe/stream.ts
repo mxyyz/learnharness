@@ -39,6 +39,7 @@ import {
 } from "@earendil-works/pi-ai";
 
 import { externalCliEnv } from "../../core/auth-env.ts";
+import { type LhMessage } from "../../core/native-messages.ts";
 import { PATHS } from "../../../config.ts";
 import { VIBE_API, VIBE_PROVIDER, VibeError } from "./constants.ts";
 import { createVibeLauncher, VibeLaunchError } from "./launch.ts";
@@ -216,11 +217,38 @@ async function readExport(outputDir: string): Promise<VibeExport | null> {
 	}
 }
 
+/** The CLI's copied session journal (D2/D4): `session/meta.json` next to
+ * export.json carries the CLI's own context gauge — the last reply's usage,
+ * kept as the gauge's last reading (`context_usage`, summed as the CLI
+ * gauges it: input + output) — and the model the session resolved
+ * (`config.active_model`; the export's own config field stays empty).
+ * `context_unmeasured` flags the gauge as stale (a reply lacked usage, the
+ * model facts changed, or compaction ran): keep the reading, mark it stale.
+ * A missing or unparseable journal is a fallback condition, never an error. */
+async function readJournal(outputDir: string): Promise<VibeJournalMeta | null> {
+	try {
+		const meta = JSON.parse(await readFile(join(outputDir, "session", "meta.json"), "utf8")) as {
+			config?: { active_model?: unknown };
+			context_unmeasured?: unknown;
+			context_usage?: { input_tokens?: unknown; output_tokens?: unknown };
+		};
+		return {
+			contextGauge: numberOrZero(meta.context_usage?.input_tokens) + numberOrZero(meta.context_usage?.output_tokens),
+			activeModel: typeof meta.config?.active_model === "string" ? meta.config.active_model : "",
+			unmeasured: meta.context_unmeasured === true,
+		};
+	} catch {
+		return null;
+	}
+}
+
+type VibeJournalMeta = { contextGauge: number; activeModel: string; unmeasured: boolean };
+
 function numberOrZero(value: unknown): number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
-function createOutput(model: Model<Api>): AssistantMessage {
+function createOutput(model: Model<Api>): AssistantMessage & Pick<LhMessage, "cliContextUsed"> {
 	return {
 		role: "assistant",
 		content: [],
@@ -244,7 +272,7 @@ function createOutput(model: Model<Api>): AssistantMessage {
 // ─── the turn (message-at-a-time; no deltas — D4) ─────────────────────────────
 
 class VibeTurn {
-	private readonly output: AssistantMessage;
+	private readonly output: AssistantMessage & Pick<LhMessage, "cliContextUsed">;
 	started = false;
 	finished = false;
 
@@ -283,7 +311,18 @@ class VibeTurn {
 		this.output.usage.input = numberOrZero(usage.input_tokens);
 		this.output.usage.output = numberOrZero(usage.output_tokens);
 		this.output.usage.cacheRead = numberOrZero(usage.cached_input_tokens);
-		this.output.usage.totalTokens = this.output.usage.input + this.output.usage.output + this.output.usage.cacheRead;
+		// The CLI's total is input + output: the cached subset is already
+		// inside the input count (live-verified run 1 — usage {input: 9321,
+		// output: 28, cached: 3072, total: 9349} = 9321 + 28, not +cached).
+		this.output.usage.totalTokens = this.output.usage.input + this.output.usage.output;
+	}
+
+	/** The CLI journal's gauge reading (D2): the CLI's own context number,
+	 * not a multi-call sum. The final message carries it for the context
+	 * meter and the compaction trigger (vibeContextUsed). */
+	attachContextGauge(gauge: number): void {
+		if (this.finished) return;
+		this.output.cliContextUsed = gauge;
 	}
 
 	/** The authenticated agent-socket batch becomes this turn's tool calls. */
@@ -618,6 +657,12 @@ class VibeRun implements LiveVibeRun {
 					// none), so it lands before the terminal event — including
 					// the abort path, whose fail moved here from abort().
 					if (exported?.usage) this.turn.applyUsage(exported.usage);
+					// The journal's gauge is the context anchor (D2): it replaces
+					// the export's multi-call sum when fresh, and falls back to
+					// the export reading when absent or stale. The model check
+					// (D4) rides the same read and stays diagnostic-only.
+					const journal = await readJournal(this.files.outputDir);
+					if (journal && !journal.unmeasured && journal.contextGauge > 0) this.turn.attachContextGauge(journal.contextGauge);
 					if (this.aborting) {
 						this.turn.fail(ABORT_MESSAGE, "aborted");
 					} else if (!result) {

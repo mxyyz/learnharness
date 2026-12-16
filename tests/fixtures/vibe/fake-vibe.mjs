@@ -22,6 +22,8 @@
  *   FAKE_VIBE_SCENARIO       scenario file; without it the run is user-echo + reply "FAKE-VIBE-OK"
  *   FAKE_VIBE_OUTCOME        export outcome override: finished | refusal | length | deadline | terminated | aborted | turn_limit | token_limit | price_limit | usage_error | config_error | infrastructure_failure (exit codes per design D5)
  *   FAKE_VIBE_USAGE          export usage override as JSON
+ *   FAKE_VIBE_META           copied session journal: JSON {active_model, input_tokens, output_tokens} — writes --output-dir/session/meta.json with the CLI's context gauge (input + output as the CLI gauges it) and the resolved model (design D2/D4)
+ *   FAKE_VIBE_CONTEXT_UNMEASURED  set to "1" to flag the journal's gauge as stale (context_unmeasured, design D2)
  *   FAKE_VIBE_ABORT_MESSAGE message for the aborted outcome knob
  *   FAKE_VIBE_ERROR_MESSAGE  message for the usage_error / config_error / infrastructure_failure knobs
  *   FAKE_VIBE_HOLD_MARKER    written when the run starts holding (a test seam for mid-run aborts)
@@ -265,6 +267,44 @@ const OUTCOME_MESSAGES = {
 
 let steps = 0;
 let settled = false;
+/** The copied session journal (design D2/D4): the real CLI copies its
+ * session/ directory next to export.json on every settled exit; the
+ * spike-verified meta.json shape carries the CLI's own context gauge
+ * (`context_usage`, summed as input + output), the staleness flag
+ * (`context_unmeasured`), and the resolved model (`config.active_model` —
+ * the export's own config field stays empty). Without FAKE_VIBE_META the
+ * journal is absent: the older-CLI / killed-process fallback case. */
+function writeJournalMeta() {
+	const meta = process.env.FAKE_VIBE_META;
+	if (!meta || !outputDir) return;
+	let parsed;
+	try {
+		parsed = JSON.parse(meta);
+	} catch {
+		return; // a bad knob leaves the journal absent: the fallback case
+	}
+	const input = parsed.input_tokens ?? 0;
+	const output = parsed.output_tokens ?? 0;
+	mkdirSync(join(outputDir, "session"), { recursive: true });
+	writeFileSync(join(outputDir, "session", "meta.json"), JSON.stringify({
+		session_id: sessionUuid,
+		parent_session_id: null,
+		config: { active_model: parsed.active_model ?? "", model_name: parsed.active_model ?? "" },
+		runtime_path: "session_api",
+		context_tokens: input + output,
+		context_tokens_position: 2,
+		context_unmeasured: process.env.FAKE_VIBE_CONTEXT_UNMEASURED === "1" ? true : undefined,
+		token_usage: { ...usage, total_tokens: usage.input_tokens + usage.output_tokens },
+		context_usage: {
+			input_tokens: input,
+			output_tokens: output,
+			total_tokens: input + output,
+			cached_input_tokens: 0,
+		},
+		environment: { working_directory: process.cwd() },
+	}));
+}
+
 function settle({ outcome, stopReason = null, error = null, exitCode }) {
 	if (settled) return;
 	settled = true;
@@ -274,6 +314,7 @@ function settle({ outcome, stopReason = null, error = null, exitCode }) {
 			outcome, stop_reason: stopReason, error,
 			session_id: sessionUuid, usage, cost_usd: 0.0, steps,
 		}));
+		writeJournalMeta();
 	}
 	process.exit(exitCode);
 }

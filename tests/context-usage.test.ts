@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { ANTIGRAVITY_PROVIDER, measuredContextTokens, newCompactionMarker, toLlmMessages, type LhMessage } from "../src/core/index.ts";
+import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
+import { ANTIGRAVITY_PROVIDER, VIBE_PROVIDER, estimateContextTokens, lastAssistantUsageIndex, measuredContextTokens, newCompactionMarker, toLlmMessages, type LhMessage } from "../src/core/index.ts";
 import { SessionModel } from "../components/session-core.ts";
 
 function assistant(id: string, stopReason: AssistantMessage["stopReason"] = "stop", total = 999_999): LhMessage {
@@ -58,8 +58,7 @@ test("Antigravity occupancy is measured separately from cumulative usage, and no
 	assert.equal(model.getState("antigravity:fixture").contextTokens, 35_000);
 });
 
-test("the ordinary meter uses 0.8.0 usage buckets after a saved Antigravity reply", () => {
-	const agy = { ...assistant("former-native"), provider: ANTIGRAVITY_PROVIDER, cliContextWindow: 66_000, cliContextUsed: 2_000 } as LhMessage;
+test("the ordinary meter uses 0.8.0 usage buckets after a saved Antigravity reply", () => {	const agy = { ...assistant("former-native"), provider: ANTIGRAVITY_PROVIDER, cliContextWindow: 66_000, cliContextUsed: 2_000 } as LhMessage;
 	const model = new SessionModel({ chatId: "fixture", initialMessages: [agy] });
 	assert.equal(model.getState().contextTokens, 83_000, "an unresolved picker must not select native occupancy");
 	assert.equal(model.getState("antigravity:fixture").contextTokens, 2_000);
@@ -85,4 +84,36 @@ test("live terminal-looking message_update is not completion; each message_end u
 	assert.equal(model.getState().contextTokens, 83_000);
 	model.setMessages([assistant("old"), marker()]);
 	assert.equal(model.getState().contextTokens, null);
+});
+
+test("the vibe gauge is the CLI's own reading; the export buckets serve only as its fallback", () => {
+	const vibe = { ...assistant("vb"), provider: VIBE_PROVIDER, cliContextUsed: 9_349 } as LhMessage;
+	const gauge = (messages: LhMessage[], incompleteIds?: ReadonlySet<string>) => measuredContextTokens(messages, incompleteIds, true);
+	assert.equal(gauge([vibe]), 9_349);
+	assert.equal(gauge([vibe], new Set(["vb"])), null, "a live vibe slot is not yet an anchor");
+	assert.equal(gauge([{ ...vibe, stopReason: "aborted" } as LhMessage]), null);
+	// An absent or invalid gauge falls back to the usage buckets (the
+	// export-based reading), unlike antigravity whose buckets cannot serve.
+	for (const used of [undefined, 0, -1, 1.5, Infinity]) {
+		assert.equal(gauge([{ ...vibe, cliContextUsed: used }]), 83_000, `invalid gauge ${String(used)} falls back to buckets`);
+	}
+	assert.equal(gauge([vibe, marker()]), null, "a newer compaction marker invalidates the CLI-side reading too");
+	// Without CLI occupancy selected the buckets win, as for any provider.
+	assert.equal(measuredContextTokens([vibe]), 83_000);
+	assert.ok(!("cliContextUsed" in toLlmMessages([vibe])[0]!), "the extension never reaches the model");
+	// The compaction trigger reads the gauge only for a vibe request; other
+	// requests re-anchor on the buckets.
+	const vibeRequest = { provider: VIBE_PROVIDER } as unknown as Model<"openai-completions">;
+	assert.equal(lastAssistantUsageIndex([vibe], VIBE_PROVIDER), 0);
+	assert.equal(estimateContextTokens([vibe], vibeRequest).usageTokens, 9_349);
+	assert.equal(estimateContextTokens([vibe], { provider: "openrouter" } as unknown as Model<"openai-completions">).usageTokens, 999_999, "another request re-anchors on the recorded usage");
+});
+
+test("the vibe gauge drives the meter only when a vibe model is selected", () => {
+	const vibe = { ...assistant("vb"), provider: VIBE_PROVIDER, cliContextUsed: 9_349 } as LhMessage;
+	const model = new SessionModel({ chatId: "fixture", initialMessages: [vibe] });
+	assert.equal(model.getState().contextTokens, 83_000, "an unresolved picker must not select the CLI gauge");
+	assert.equal(model.getState(`vibe:fixture`).contextTokens, 9_349);
+	assert.equal(model.getState("openrouter:fixture").contextTokens, 83_000, "the denominator can change before the first new reply");
+	assert.equal(model.getState("claude-code:opus").contextTokens, 83_000);
 });

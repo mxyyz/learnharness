@@ -332,8 +332,7 @@ test("containment violations fail loudly without writing an export", async (t) =
 	assert.equal(existsSync(leaked.exportPath), false);
 });
 
-test("env-knob outcomes carry the D5 exit codes and export outcomes", async (t) => {
-	const cases: Array<{ outcome: string; code: number; stopReason: string | null }> = [
+test("env-knob outcomes carry the D5 exit codes and export outcomes", async (t) => {	const cases: Array<{ outcome: string; code: number; stopReason: string | null }> = [
 		{ outcome: "refusal", code: 3, stopReason: null },
 		{ outcome: "length", code: 3, stopReason: null },
 		{ outcome: "aborted", code: 4, stopReason: "interrupted" },
@@ -353,4 +352,46 @@ test("env-knob outcomes carry the D5 exit codes and export outcomes", async (t) 
 		assert.ok(assistant, expected.outcome);
 		assert.deepEqual(assistant.content, [{ type: "text", text: "FAKE-VIBE-OK" }], expected.outcome);
 	}
+});
+
+test("FAKE_VIBE_META writes the copied session journal the CLI leaves next to export.json (design D2/D4)", async (t) => {
+	const run = runFakeVibe(t, { env: { FAKE_VIBE_META: JSON.stringify({ active_model: "mistral-large-4-0", input_tokens: 9_000, output_tokens: 349 }) } });
+	assert.deepEqual(await run.exit, { code: 0, signal: null });
+	const meta = JSON.parse(readFileSync(join(run.dir, "run-out", "session", "meta.json"), "utf8")) as {
+		session_id: string;
+		config: { active_model: string; model_name: string };
+		context_tokens: number;
+		context_unmeasured?: boolean;
+		context_usage: { input_tokens: number; output_tokens: number; total_tokens: number };
+	};
+	const exported = JSON.parse(readFileSync(run.exportPath, "utf8")) as { session_id: string };
+	// The gauge is the CLI's own reading: input + output as it gauges it.
+	assert.equal(meta.session_id, exported.session_id, "the journal belongs to the run's session");
+	assert.equal(meta.context_usage.input_tokens, 9_000);
+	assert.equal(meta.context_usage.output_tokens, 349);
+	assert.equal(meta.context_usage.total_tokens, 9_349);
+	assert.equal(meta.context_tokens, 9_349);
+	assert.equal(meta.config.active_model, "mistral-large-4-0", "the model the session resolved");
+	assert.equal(meta.config.model_name, "mistral-large-4-0");
+	assert.equal(meta.context_unmeasured, undefined, "a fresh gauge is not flagged stale");
+});
+
+test("FAKE_VIBE_CONTEXT_UNMEASURED flags the journal's gauge stale", async (t) => {
+	const run = runFakeVibe(t, {
+		env: {
+			FAKE_VIBE_META: JSON.stringify({ active_model: "mistral-large-4-0", input_tokens: 9_000, output_tokens: 349 }),
+			FAKE_VIBE_CONTEXT_UNMEASURED: "1",
+		},
+	});
+	assert.deepEqual(await run.exit, { code: 0, signal: null });
+	const meta = JSON.parse(readFileSync(join(run.dir, "run-out", "session", "meta.json"), "utf8")) as { context_unmeasured?: boolean };
+	assert.equal(meta.context_unmeasured, true, "the gauge keeps its reading but is flagged stale");
+});
+
+test("without FAKE_VIBE_META the journal is absent (the older-CLI / killed-process fallback case)", async (t) => {
+	const run = runFakeVibe(t, {});
+	assert.deepEqual(await run.exit, { code: 0, signal: null });
+	assert.equal(existsSync(join(run.dir, "run-out", "session", "meta.json")), false);
+	assert.equal(existsSync(run.exportPath), true, "the export is still written");
+	assert.equal(existsSync(join(run.dir, "run-out", "session")), false);
 });

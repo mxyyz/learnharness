@@ -28,6 +28,7 @@ import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 
 import { VIBE_MODELS } from "../src/agent/vibe/provider.ts";
 import { createVibeStreamFunction, VIBE_CONTAINMENT_DIRS, type VibeContainmentDirs, type VibeStreamOptions, type VibeRemove, type RunVibe } from "../src/agent/vibe/stream.ts";
+import type { LhMessage } from "../src/core/native-messages.ts";
 
 const FAKE_VIBE = fileURLToPath(new URL("./fixtures/vibe/fake-vibe.mjs", import.meta.url));
 const CHAT_ID = "vibe-stream-test-chat";
@@ -175,14 +176,15 @@ test("usage is read from export.json after exit and metered with zero cost", asy
 	const { message } = await runTurn(t, [USER_ECHO, REPLY("metered")], [{ role: "user", content: "hello", timestamp: 0 }], {
 		FAKE_VIBE_USAGE: JSON.stringify({ input_tokens: 5, output_tokens: 6, cached_input_tokens: 7, total_tokens: 18 }),
 	});
+	// The CLI's total is input + output: the cached subset is already inside
+	// the input count, so the export's own total (18) is not trusted.
 	assert.deepEqual(message.usage, {
-		input: 5, output: 6, cacheRead: 7, cacheWrite: 0, totalTokens: 18,
+		input: 5, output: 6, cacheRead: 7, cacheWrite: 0, totalTokens: 11,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	});
 });
 
-test("the vibe system prompt carries the wait-tool rule after the base prompt", async (t) => {
-	const { call } = await runTurn(t, [USER_ECHO, REPLY("ok")], [{ role: "user", content: "hello", timestamp: 0 }]);
+test("the vibe system prompt carries the wait-tool rule after the base prompt", async (t) => {	const { call } = await runTurn(t, [USER_ECHO, REPLY("ok")], [{ role: "user", content: "hello", timestamp: 0 }]);
 	const prompt = call.systemPrompt;
 	assert.ok(prompt, "the run received a system-prompt file");
 	assert.match(prompt, /You are a tutor\./, "the base prompt survives");
@@ -209,7 +211,7 @@ test("an aborted turn records the export's usage instead of zeros", async (t) =>
 	const message = await pending;
 	assert.equal(message.stopReason, "aborted");
 	assert.equal(message.usage.input, 900, "the export's usage landed on the aborted turn");
-	assert.equal(message.usage.totalTokens, 1212);
+	assert.equal(message.usage.totalTokens, 912);
 });
 
 test("reasoning entries become thinking and user echoes are ignored", async (t) => {
@@ -374,7 +376,7 @@ test("a launch failure keeps its own error when cleanup also fails (D1)", async 
 	const runVibe: RunVibe = async () => {
 		throw new Error("fixture launch failure");
 	};
-	const streamFn = createVibeStreamFunction(runVibe, VIBE_CONTAINMENT_DIRS, failingRemove());
+	const streamFn: StreamFunction<Api, VibeStreamOptions> = createVibeStreamFunction(runVibe, VIBE_CONTAINMENT_DIRS, failingRemove());
 	const context = normalizeContext({ systemPrompt: "You are a tutor.", messages: [{ role: "user", content: "hello", timestamp: 0 }], tools: [ECHO_TOOL] });
 	const events = await collectEvents(streamFn(getModel(), context, { sessionId: CHAT_ID, vibeSession: null }));
 	const terminal = events.at(-1);
@@ -384,4 +386,68 @@ test("a launch failure keeps its own error when cleanup also fails (D1)", async 
 	assert.ok(logs.some((line) => line.includes("vibe CLI turn failed: Error: fixture launch failure")), "the launch error is diagnosed as the primary error");
 	assert.ok(logs.some((line) => line.includes("cleanup failed")), "the cleanup failure is diagnosed separately");
 	assert.ok(!logs.some((line) => line.includes("cleanup failed") && line.includes("fixture launch failure")), "cleanup does not replace the launch error");
+});
+
+test("a fresh journal gauge anchors the final assistant message (D2)", async (t) => {
+	const driver = createDriver(t, [[USER_ECHO, REPLY("the reply")]], {
+		FAKE_VIBE_META: JSON.stringify({ active_model: "mistral-large-4-0", input_tokens: 900, output_tokens: 49 }),
+	});
+	const message = await driver.run([{ role: "user", content: "hello", timestamp: 0 }], { vibeSession: null, onVibeSession: driver.push });
+	assert.equal((message as LhMessage).cliContextUsed, 949, "the gauge is the CLI's own reading");
+	assert.equal(message.usage.totalTokens, 46, "the export usage still lands as the recorded usage");
+});
+
+test("a multi-call run anchors on the journal's gauge, not the export sum (D2)", async (t) => {
+	const driver = createDriver(t, [
+		[USER_ECHO, CALL_ECHO({ text: "hi" })],
+		[EFFECT_ECHO({ text: "hi" }), REPLY("the second call's reply")],
+	], {
+		FAKE_VIBE_USAGE: JSON.stringify({ input_tokens: 5_000, output_tokens: 100, cached_input_tokens: 0, total_tokens: 5_100 }),
+		FAKE_VIBE_META: JSON.stringify({ active_model: "mistral-large-4-0", input_tokens: 9_000, output_tokens: 349 }),
+	});
+	const first = await driver.run([{ role: "user", content: "teach me held calls", timestamp: 0 }], { vibeSession: null, onVibeSession: driver.push });
+	assert.equal(first.stopReason, "toolUse");
+	const call = first.content.find((block) => block.type === "toolCall");
+	assert.ok(call);
+	const second = await driver.run([
+		{ role: "user", content: "teach me held calls", timestamp: 0 },
+		first,
+		{ role: "toolResult", toolCallId: call.id, toolName: "echo", content: [{ type: "text", text: "ECHO:hi" }], isError: false, timestamp: 0 },
+	], { vibeSession: { id: driver.reported[0]!, model: driver.model.id, thinking: null }, onVibeSession: driver.push });
+	assert.equal(second.stopReason, "stop");
+	// The gauge is the CLI's own reading of the last reply (9349), not the
+	// two-call export sum (5100): the anchor never multi-counts a run.
+	assert.equal((second as LhMessage).cliContextUsed, 9_349);
+	assert.equal(second.usage.totalTokens, 5_100, "the export usage lands un-double-counted as the recorded usage");
+});
+
+test("an absent, stale, zero, or unreadable gauge falls back to the export anchor (D2)", async (t) => {
+	const messages: Message[] = [{ role: "user", content: "hello", timestamp: 0 }];
+	const usage = { input: 12, output: 34, cacheRead: 0, cacheWrite: 0, totalTokens: 46, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+
+	// Journal missing: the older-CLI / killed-process fallback.
+	const missing = await runTurn(t, [USER_ECHO, REPLY("fallback")], messages);
+	assert.equal((missing.message as LhMessage).cliContextUsed, undefined);
+	assert.deepEqual(missing.message.usage, usage);
+
+	// Stale: context_unmeasured keeps the reading but flags it.
+	const stale = await runTurn(t, [USER_ECHO, REPLY("fallback")], messages, {
+		FAKE_VIBE_META: JSON.stringify({ active_model: "mistral-large-4-0", input_tokens: 900, output_tokens: 49 }),
+		FAKE_VIBE_CONTEXT_UNMEASURED: "1",
+	});
+	assert.equal((stale.message as LhMessage).cliContextUsed, undefined);
+	assert.deepEqual(stale.message.usage, usage);
+
+	// Zero gauge: nothing to anchor on.
+	const zero = await runTurn(t, [USER_ECHO, REPLY("fallback")], messages, {
+		FAKE_VIBE_META: JSON.stringify({ active_model: "mistral-large-4-0", input_tokens: 0, output_tokens: 0 }),
+	});
+	assert.equal((zero.message as LhMessage).cliContextUsed, undefined);
+	assert.deepEqual(zero.message.usage, usage);
+
+	// An unreadable journal is a fallback condition, never a turn failure.
+	const corrupt = await runTurn(t, [USER_ECHO, REPLY("fallback")], messages, { FAKE_VIBE_META: "not-json" });
+	assert.equal((corrupt.message as LhMessage).cliContextUsed, undefined);
+	assert.equal(corrupt.message.stopReason, "stop");
+	assert.deepEqual(corrupt.message.usage, usage);
 });
