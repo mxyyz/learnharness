@@ -482,3 +482,56 @@ test("an export without config (pre-session usage errors) skips the posture chec
 	assert.equal(message.errorMessage, "usage error");
 	assert.equal(logs.filter((line) => line.includes("resolved config carries")).length, 0, "no config, no check");
 });
+
+test("a journal model that matches the launched model stays silent (D4)", async (t) => {
+	const logs: string[] = [];
+	t.mock.method(console, "error", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+	const { message } = await runTurn(t, [USER_ECHO, REPLY("the reply")], [{ role: "user", content: "hello", timestamp: 0 }], {
+		FAKE_VIBE_META: JSON.stringify({ active_model: "mistral-large-4-0", input_tokens: 900, output_tokens: 49 }),
+	});
+	assert.equal(message.stopReason, "stop");
+	assert.equal(logs.filter((line) => line.includes("model drift")).length, 0, "a matching model emits no diagnostic");
+});
+
+test("a journal model mismatch is diagnosed without failing the turn (D4)", async (t) => {
+	const logs: string[] = [];
+	t.mock.method(console, "error", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+	// New-session run: the comparison target is the --model alias.
+	const { message } = await runTurn(t, [USER_ECHO, REPLY("the reply")], [{ role: "user", content: "hello", timestamp: 0 }], {
+		FAKE_VIBE_META: JSON.stringify({ active_model: "zai-glm-5-3", input_tokens: 900, output_tokens: 49 }),
+	});
+	assert.equal(message.stopReason, "stop", "the mismatch never fails the turn");
+	const drift = logs.filter((line) => line.includes("model drift"));
+	assert.equal(drift.length, 1);
+	assert.match(drift[0]!, /journal reports zai-glm-5-3, this run launched under mistral-large-4-0/);
+});
+
+test("a resumed run compares against the session's creating model (D4)", async (t) => {
+	const logs: string[] = [];
+	t.mock.method(console, "error", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+	const driver = createDriver(t, [[USER_ECHO, REPLY("the resumed reply")]], {
+		FAKE_VIBE_META: JSON.stringify({ active_model: "zai-glm-5-3", input_tokens: 900, output_tokens: 49 }),
+	});
+	const first = await driver.run([{ role: "user", content: "hello", timestamp: 0 }], { vibeSession: null, onVibeSession: driver.push });
+	assert.equal(first.stopReason, "stop");
+	const resumed = await driver.run([
+		{ role: "user", content: "hello", timestamp: 0 },
+		first,
+		{ role: "user", content: "again", timestamp: 0 },
+	], { vibeSession: { id: driver.reported[0]!, model: driver.model.id, thinking: null }, onVibeSession: driver.push });
+	assert.equal(resumed.stopReason, "stop");
+	const resumeDrift = logs.filter((line) => line.includes("model drift"));
+	assert.equal(resumeDrift.length, 2, "both of the driver's runs diagnosed their mismatch");
+	assert.match(resumeDrift[1]!, /journal reports zai-glm-5-3, this run launched under mistral-large-4-0/, "the resume names the creating model");
+	assert.equal(valueOf(driver.calls[1]!.args, "--resume"), driver.reported[0], "the second run really resumed");
+});
+
+test("a journal without a resolved model skips the drift check (D4)", async (t) => {
+	const logs: string[] = [];
+	t.mock.method(console, "error", (...args: unknown[]) => { logs.push(String(args.map(String).join(" "))); });
+	const { message } = await runTurn(t, [USER_ECHO, REPLY("the reply")], [{ role: "user", content: "hello", timestamp: 0 }], {
+		FAKE_VIBE_META: JSON.stringify({ active_model: "", input_tokens: 900, output_tokens: 49 }),
+	});
+	assert.equal(message.stopReason, "stop");
+	assert.equal(logs.filter((line) => line.includes("model drift")).length, 0, "an empty resolved model is nothing to compare");
+});

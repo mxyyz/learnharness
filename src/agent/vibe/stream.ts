@@ -497,6 +497,7 @@ class VibeRun implements LiveVibeRun {
 		private readonly resumeId: string | undefined,
 		private readonly onDeadSession: (() => void) | undefined,
 		private readonly remove: VibeRemove,
+		private readonly expectedModel: string | undefined,
 	) {
 		this.turn = turn;
 	}
@@ -693,6 +694,11 @@ class VibeRun implements LiveVibeRun {
 					// (D4) rides the same read and stays diagnostic-only.
 					const journal = await readJournal(this.files.outputDir);
 					if (journal && !journal.unmeasured && journal.contextGauge > 0) this.turn.attachContextGauge(journal.contextGauge);
+					// D4: the journal names the model the session resolved; a
+					// mismatch with the launched model is diagnostic-only.
+					if (journal && journal.activeModel && this.expectedModel && journal.activeModel !== this.expectedModel) {
+						console.error(`vibe CLI model drift: the session's journal reports ${journal.activeModel}, this run launched under ${this.expectedModel}`);
+					}
 					if (this.aborting) {
 						this.turn.fail(ABORT_MESSAGE, "aborted");
 					} else if (!result) {
@@ -880,6 +886,10 @@ async function startVibeRun(
 			return;
 		}
 		if (currentPlan.mode === "new") options?.onVibeSession?.(currentPlan.id, thinking);
+		// D4: the comparison target — the --model alias for new/one-shot
+		// runs; the session's creating model (the record's binding) for
+		// resumes, where the CLI pins the model and no flag flies.
+		const expectedModel = currentPlan.mode === "resume" ? options?.vibeSession?.model : model.id;
 		run = new VibeRun(child, bridge, files, turn, owner, options?.sessionId, currentPlan.mode === "resume" ? currentPlan.id : undefined, () => {
 			// Dead session (exit 1, "no session … to resume"): rotate to a
 			// fresh session and replay the whole record so the conversation
@@ -893,7 +903,7 @@ async function startVibeRun(
 				console.error("vibe CLI session rotation failed:", error);
 				turn.fail(START_FAILED_MESSAGE, "error");
 			});
-		}, remove);
+		}, remove, expectedModel);
 		run.start(options?.signal);
 	};
 	await attempt(plan);
