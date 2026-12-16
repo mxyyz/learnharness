@@ -251,6 +251,10 @@ async function readExport(outputDir: string): Promise<VibeExport | null> {
  * `context_unmeasured` flags the gauge as stale (a reply lacked usage, the
  * model facts changed, or compaction ran): keep the reading, mark it stale.
  * A missing or unparseable journal is a fallback condition, never an error. */
+/** The copied journal's reading: the context gauge (input + output as the
+ * CLI gauges it), the model the session resolved, and the staleness flag. */
+type VibeJournalMeta = { contextGauge: number; activeModel: string; unmeasured: boolean };
+
 async function readJournal(outputDir: string): Promise<VibeJournalMeta | null> {
 	try {
 		const meta = JSON.parse(await readFile(join(outputDir, "session", "meta.json"), "utf8")) as {
@@ -267,8 +271,6 @@ async function readJournal(outputDir: string): Promise<VibeJournalMeta | null> {
 		return null;
 	}
 }
-
-type VibeJournalMeta = { contextGauge: number; activeModel: string; unmeasured: boolean };
 
 function numberOrZero(value: unknown): number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
