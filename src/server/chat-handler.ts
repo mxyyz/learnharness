@@ -473,7 +473,12 @@ export async function handleChatInput(
 		undefined, effective.agent.tools[QUERY_SESSIONS_TOOL] !== false).length / 4);
 	const estimateModel = effective.compaction.includeReasoning ? conversationEngine.model : undefined;
 	const nativeConversation = !buildAgent && conversation.provider === ANTIGRAVITY_PROVIDER;
-	const writeOptions = nativeConversation ? { nativeSettlement: true } : undefined;
+	// Native CLI input and settlement (Antigravity ACP, Vibe headless, D5)
+	// commits by rename: a held rename must never tear the record a live
+	// CLI session depends on. For antigravity this rides nativeConversation
+	// (the ACP machinery is the test-seam-gated part); for vibe it is the
+	// write policy alone.
+	const writeOptions = (nativeConversation || conversation.provider === VIBE_PROVIDER) ? { nativeSettlement: true } : undefined;
 	let nativePromptAdmitted = false;
 	const nativeBudget = (messages: readonly LhMessage[]) => {
 		const live = messages.filter(message => (message as { role: string }).role !== "system");

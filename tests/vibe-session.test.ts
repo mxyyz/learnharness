@@ -9,7 +9,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -30,6 +30,7 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 
 import { chatStore } from "../src/store/chats.ts";
+import { PATHS } from "../config.ts";
 import { VIBE_MODELS } from "../src/agent/vibe/provider.ts";
 import {
 	createVibeStreamFunction,
@@ -228,8 +229,7 @@ test("withVibeSession passes non-vibe models through untouched", () => {
 
 // ─── the record (store round-trip) ────────────────────────────────────────────
 
-test("the chat record carries the vibe session id and creation thinking word additively", () => {
-	const record = chatStore.createChat("vibe session identity test");
+test("the chat record carries the vibe session id and creation thinking word additively", () => {	const record = chatStore.createChat("vibe session identity test");
 	try {
 		assert.equal(record.vibeSessionId, undefined, "records start without a vibe session (old records read the same)");
 		chatStore.saveVibeSession(record.id, "uuid-first", "high");
@@ -380,4 +380,29 @@ test("a legacy record without the thinking field rotates once and re-anchors", a
 	assert.equal(third.stopReason, "stop");
 	assert.equal(valueOf(driver.calls[1]!.args, "--resume"), driver.reported[0], "after the re-anchor the session resumes again");
 	assert.equal(driver.reported.length, 1, "no second rotation");
+});
+
+test("the vibe session binding commits by rename only (D5): a held rename throws, never falls back in place", (t) => {
+	const record = chatStore.createChat("vibe session atomic write test");
+	try {
+		chatStore.saveVibeSession(record.id, "uuid-before", "high");
+		const file = join(PATHS.chats, `${record.id}.json`);
+		const before = readFileSync(file, "utf8");
+		// Model a Windows sharing violation that outlasts retries: the same
+		// modeled hold the antigravity settlement tests use.
+		const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+		Object.defineProperty(process, "platform", { value: "win32" });
+		t.after(() => Object.defineProperty(process, "platform", platform));
+		const rename = fs.renameSync;
+		t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
+			if (args[1] === file) throw Object.assign(new Error("fixture sharing violation"), { code: "EPERM" });
+			return rename(...args);
+		});
+		t.mock.method(console, "warn", () => {});
+		assert.throws(() => chatStore.saveVibeSession(record.id, "uuid-rotated", null), { code: "EPERM" }, "the write fails loudly instead of tearing the record in place");
+		assert.equal(readFileSync(file, "utf8"), before, "the held record is unchanged");
+		assert.equal(chatStore.getChat(record.id)?.vibeSessionId, "uuid-before", "the read side still sees the whole record");
+	} finally {
+		chatStore.deleteChat(record.id);
+	}
 });

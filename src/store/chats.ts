@@ -346,13 +346,16 @@ function renameChat(id: string, title: string): ChatRecord {
 /** The chat's Vibe CLI session id and its creation-time thinking word (vibe
  * provider only): written when a turn starts a CLI session, replaced on
  * rotation (model switch, thinking change, dead session). Like saveSettings:
- * not conversation activity — updatedAt stays put. */
+ * not conversation activity — updatedAt stays put. Origin's #1450 rule:
+ * native CLI input and settlement must commit by rename — the session
+ * binding is what a live CLI session depends on, so a held rename can
+ * never tear the record (design D5). */
 function saveVibeSession(id: string, sessionId: string, thinking: string | null): void {
 	const record = getChat(id);
 	if (!record) throw new Error(`Chat not found: ${id}`);
 	record.vibeSessionId = sessionId;
 	record.vibeSessionThinking = thinking;
-	writeChat(record);
+	writeChat(record, true);
 }
 
 /** Delete the session record file entirely (session-deletion wave 6,

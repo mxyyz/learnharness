@@ -55,7 +55,7 @@ export interface PluginTaskRecordStore {
 // ─── ChatStore — the session record's home (data/chats) ─────────────────────
 
 export interface ChatWriteOptions {
-	/** Native ACP input and settlement must commit by rename, even without a resume reference. */
+	/** Native CLI input and settlement (Antigravity ACP, Vibe headless) must commit by rename, even without a resume reference. */
 	nativeSettlement?: boolean;
 }
 
