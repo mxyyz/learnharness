@@ -27,7 +27,7 @@ import type {
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 
 import { VIBE_MODELS } from "../src/agent/vibe/provider.ts";
-import { createVibeStreamFunction, type VibeContainmentDirs, type VibeStreamOptions, type RunVibe } from "../src/agent/vibe/stream.ts";
+import { createVibeStreamFunction, VIBE_CONTAINMENT_DIRS, type VibeContainmentDirs, type VibeStreamOptions, type VibeRemove, type RunVibe } from "../src/agent/vibe/stream.ts";
 
 const FAKE_VIBE = fileURLToPath(new URL("./fixtures/vibe/fake-vibe.mjs", import.meta.url));
 const CHAT_ID = "vibe-stream-test-chat";
@@ -110,10 +110,10 @@ async function collectEvents(stream: AssistantMessageEventStream): Promise<Assis
 
 /** A multi-turn driver: one stream factory (one live-run owner) shared by
  * every turn, so in-process continuation can find the parked run. */
-function createDriver(t: TestContext, scenarios: string[][], extraEnv: Record<string, string> = {}) {
+function createDriver(t: TestContext, scenarios: string[][], extraEnv: Record<string, string> = {}, remove?: VibeRemove) {
 	const fake = createFakeRun(t, scenarios, extraEnv);
 	const model = getModel();
-	const streamFn: StreamFunction<Api, VibeStreamOptions> = createVibeStreamFunction(fake.runVibe, fake.dirs);
+	const streamFn: StreamFunction<Api, VibeStreamOptions> = createVibeStreamFunction(fake.runVibe, fake.dirs, remove);
 	const reported: string[] = [];
 	const push = (id: string) => reported.push(id);
 	const run = async (messages: Message[], options?: VibeStreamOptions): Promise<AssistantMessage> => {
@@ -339,3 +339,49 @@ async function until(condition: () => boolean, timeoutMs = 5_000) {
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
 }
+
+/** A remover whose every call fails like a held filesystem would (the D1
+ * verification seam): errno-coded, so diagnostics carry the clean shape. */
+function failingRemove(): VibeRemove {
+	return async () => {
+		throw Object.assign(new Error("fixture removal failure"), { code: "EPERM" });
+	};
+}
+
+test("a cleanup failure never undoes a settled turn (D1)", async (t) => {
+	const logs: string[] = [];
+	t.mock.method(console, "error", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+	const driver = createDriver(t, [[USER_ECHO, REPLY("settled anyway")]], {}, failingRemove());
+	const message = await driver.run([{ role: "user", content: "hello", timestamp: 0 }], { vibeSession: null, onVibeSession: driver.push });
+	// The turn settles with the correct outcome and usage before cleanup.
+	assert.equal(message.stopReason, "stop");
+	assert.deepEqual(message.content, [{ type: "text", text: "settled anyway" }]);
+	assert.equal(message.usage.totalTokens, 46);
+	assert.equal(driver.reported.length, 1, "the session was reported before cleanup ran");
+	// The removals are diagnosed with their errno code; the bridge close is
+	// not a failure, so exactly the three directory removals are diagnosed.
+	const diagnostics = logs.filter((line) => line.includes("cleanup failed"));
+	assert.equal(diagnostics.length, 3, `expected three cleanup diagnostics, got ${JSON.stringify(logs)}`);
+	for (const where of ["cwd", "private", "output"]) {
+		assert.ok(diagnostics.some((line) => line.includes(`vibe CLI ${where} directory cleanup failed (EPERM); continuing`)), `missing the ${where} diagnostic`);
+	}
+	assert.ok(logs.every((line) => !line.includes("turn failed")), "the settled turn is not re-failed by cleanup");
+});
+
+test("a launch failure keeps its own error when cleanup also fails (D1)", async (t) => {
+	const logs: string[] = [];
+	t.mock.method(console, "error", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+	const runVibe: RunVibe = async () => {
+		throw new Error("fixture launch failure");
+	};
+	const streamFn = createVibeStreamFunction(runVibe, VIBE_CONTAINMENT_DIRS, failingRemove());
+	const context = normalizeContext({ systemPrompt: "You are a tutor.", messages: [{ role: "user", content: "hello", timestamp: 0 }], tools: [ECHO_TOOL] });
+	const events = await collectEvents(streamFn(getModel(), context, { sessionId: CHAT_ID, vibeSession: null }));
+	const terminal = events.at(-1);
+	assert.ok(terminal?.type === "error");
+	assert.equal(terminal.error.stopReason, "error");
+	assert.equal(terminal.error.errorMessage, "vibe CLI failed to start", "the launch error survives the cleanup failure");
+	assert.ok(logs.some((line) => line.includes("vibe CLI turn failed: Error: fixture launch failure")), "the launch error is diagnosed as the primary error");
+	assert.ok(logs.some((line) => line.includes("cleanup failed")), "the cleanup failure is diagnosed separately");
+	assert.ok(!logs.some((line) => line.includes("cleanup failed") && line.includes("fixture launch failure")), "cleanup does not replace the launch error");
+});

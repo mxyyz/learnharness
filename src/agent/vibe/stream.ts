@@ -348,7 +348,36 @@ class VibeTurn {
 
 type TurnFiles = { cwd: string; privateDir: string; systemPromptFile: string; outputDir: string };
 
-async function createTurnFiles(systemPrompt: string, dirs: VibeContainmentDirs): Promise<TurnFiles> {
+/** Injectable seam keeps cleanup verification offline; production uses rm. */
+export type VibeRemove = (
+	path: string,
+	options: { recursive: boolean; force: boolean; maxRetries: number; retryDelay: number },
+) => Promise<void>;
+
+const REMOVE_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 } as const;
+
+function cleanupCode(error: unknown): string | null {
+	const code = (error as NodeJS.ErrnoException)?.code;
+	return typeof code === "string" && /^E[A-Z0-9]{2,19}$/.test(code) ? code : null;
+}
+
+/** A cleanup error never undoes a settled response and never replaces a
+ * primary failure: it is diagnosed and swallowed (the antigravity lesson,
+ * upstream #1466). */
+function diagnoseCleanupFailure(where: string, error: unknown): void {
+	const code = cleanupCode(error);
+	console.error(`vibe CLI ${where} cleanup failed${code ? ` (${code})` : `: ${String(error)}`}; continuing`);
+}
+
+async function removeTurnDirectory(remove: VibeRemove, path: string, where: string): Promise<void> {
+	try {
+		await remove(path, REMOVE_OPTIONS);
+	} catch (error) {
+		diagnoseCleanupFailure(`${where} directory`, error);
+	}
+}
+
+async function createTurnFiles(systemPrompt: string, dirs: VibeContainmentDirs, remove: VibeRemove): Promise<TurnFiles> {
 	const cwd = await mkdtemp(join(tmpdir(), "vibe-cwd-"));
 	let privateDir: string | undefined;
 	try {
@@ -359,17 +388,24 @@ async function createTurnFiles(systemPrompt: string, dirs: VibeContainmentDirs):
 		await writeFile(systemPromptFile, systemPrompt, { mode: PRIVATE_FILE_MODE });
 		return { cwd, privateDir, systemPromptFile, outputDir };
 	} catch (error) {
-		await Promise.all([rm(cwd, { recursive: true, force: true }), ...(privateDir ? [rm(privateDir, { recursive: true, force: true })] : [])]);
+		// A cleanup error here must not replace the creation error the caller
+		// needs: the removals are diagnosed and the original error rethrown.
+		await Promise.all([
+			removeTurnDirectory(remove, cwd, "cwd"),
+			...(privateDir ? [removeTurnDirectory(remove, privateDir, "private")] : []),
+		]);
 		throw error;
 	}
 }
 
-async function removeTurnResources(bridge: VibeToolBridge, files: TurnFiles): Promise<void> {
+async function removeTurnResources(bridge: VibeToolBridge, files: TurnFiles, remove: VibeRemove): Promise<void> {
+	// Every element catches its own errors: this never rejects, so a cleanup
+	// failure cannot escape settle() as an unhandled rejection.
 	await Promise.all([
-		bridge.close(),
-		rm(files.cwd, { recursive: true, force: true }),
-		rm(files.privateDir, { recursive: true, force: true }),
-		rm(files.outputDir, { recursive: true, force: true }),
+		bridge.close().catch((error: unknown) => diagnoseCleanupFailure("bridge", error)),
+		removeTurnDirectory(remove, files.cwd, "cwd"),
+		removeTurnDirectory(remove, files.privateDir, "private"),
+		removeTurnDirectory(remove, files.outputDir, "output"),
 	]);
 }
 
@@ -395,6 +431,7 @@ class VibeRun implements LiveVibeRun {
 		readonly sessionId: string | undefined,
 		private readonly resumeId: string | undefined,
 		private readonly onDeadSession: (() => void) | undefined,
+		private readonly remove: VibeRemove,
 	) {
 		this.turn = turn;
 	}
@@ -595,7 +632,7 @@ class VibeRun implements LiveVibeRun {
 				}
 			}
 		} finally {
-			await removeTurnResources(this.bridge, this.files);
+			await removeTurnResources(this.bridge, this.files, this.remove);
 		}
 		if (rotate) this.onDeadSession?.();
 	}
@@ -714,6 +751,7 @@ async function startVibeRun(
 	dirs: VibeContainmentDirs,
 	plan: VibeSessionPlan,
 	thinking: string | null,
+	remove: VibeRemove,
 ): Promise<void> {
 	let rotated = false;
 	let run: VibeRun | undefined;
@@ -730,14 +768,16 @@ async function startVibeRun(
 		});
 		let files: TurnFiles | undefined;
 		try {
-			files = await createTurnFiles(withWaitRule(input.systemPrompt), dirs);
+			files = await createTurnFiles(withWaitRule(input.systemPrompt), dirs, remove);
 		} catch (error) {
-			await bridge.close();
+			// The creation failure is the error the caller needs; closing the
+			// bridge is cleanup and must not replace it.
+			await bridge.close().catch((closeError: unknown) => diagnoseCleanupFailure("bridge", closeError));
 			throw error;
 		}
 		if (options?.signal?.aborted) {
 			turn.fail(ABORT_MESSAGE, "aborted");
-			await removeTurnResources(bridge, files);
+			await removeTurnResources(bridge, files, remove);
 			return;
 		}
 		const args = toVibeArgs({
@@ -756,12 +796,12 @@ async function startVibeRun(
 		try {
 			child = await runVibe(args, { cwd: files.cwd, env, signal: options?.signal });
 		} catch (error) {
-			await removeTurnResources(bridge, files);
+			await removeTurnResources(bridge, files, remove);
 			throw error;
 		}
 		if (!child) {
 			turn.fail(VibeError.CliNotFound, "error");
-			await removeTurnResources(bridge, files);
+			await removeTurnResources(bridge, files, remove);
 			return;
 		}
 		if (currentPlan.mode === "new") options?.onVibeSession?.(currentPlan.id, thinking);
@@ -778,7 +818,7 @@ async function startVibeRun(
 				console.error("vibe CLI session rotation failed:", error);
 				turn.fail(START_FAILED_MESSAGE, "error");
 			});
-		});
+		}, remove);
 		run.start(options?.signal);
 	};
 	await attempt(plan);
@@ -787,6 +827,7 @@ async function startVibeRun(
 export function createVibeStreamFunction(
 	runVibe: RunVibe,
 	dirs: VibeContainmentDirs = VIBE_CONTAINMENT_DIRS,
+	remove: VibeRemove = rm,
 ): StreamFunction<Api, SimpleStreamOptions> {
 	const owner = Symbol("vibe stream owner");
 	return (model, context, options) => {
@@ -804,7 +845,7 @@ export function createVibeStreamFunction(
 		// below instead.
 		if (plan.mode === "resume" && continueLiveVibeRun(turn, owner, options?.sessionId, context.messages, options?.signal)) return stream;
 
-		startVibeRun(runVibe, turn, model, context, session, owner, toVibeEnv(dirs), dirs, plan, thinking).catch((error: unknown) => {
+		startVibeRun(runVibe, turn, model, context, session, owner, toVibeEnv(dirs), dirs, plan, thinking, remove).catch((error: unknown) => {
 			console.error("vibe CLI turn failed:", error);
 			const aborted = options?.signal?.aborted === true;
 			turn.fail(aborted ? ABORT_MESSAGE : error instanceof VibeLaunchError ? error.message : START_FAILED_MESSAGE, aborted ? "aborted" : "error");
