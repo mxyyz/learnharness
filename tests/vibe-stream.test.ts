@@ -451,3 +451,34 @@ test("an absent, stale, zero, or unreadable gauge falls back to the export ancho
 	assert.equal(corrupt.message.stopReason, "stop");
 	assert.deepEqual(corrupt.message.usage, usage);
 });
+
+test("a resolved-config violation is diagnosed without failing the turn (D3)", async (t) => {
+	const logs: string[] = [];
+	t.mock.method(console, "error", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+	const { message } = await runTurn(t, [USER_ECHO, REPLY("the reply")], [{ role: "user", content: "hello", timestamp: 0 }], {
+		FAKE_VIBE_EXPORT_CONFIG: JSON.stringify({ bypass_tool_permissions: true, enable_auto_approve: true }),
+	});
+	assert.equal(message.stopReason, "stop", "the violation never fails the turn");
+	const diagnostics = logs.filter((line) => line.includes("resolved config carries"));
+	assert.equal(diagnostics.length, 1);
+	assert.match(diagnostics[0]!, /bypass_tool_permissions and enable_auto_approve despite the auto-approve clamp/);
+});
+
+test("a clamped resolved config stays silent (D3)", async (t) => {
+	const logs: string[] = [];
+	t.mock.method(console, "error", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+	const { message } = await runTurn(t, [USER_ECHO, REPLY("the reply")], [{ role: "user", content: "hello", timestamp: 0 }], {
+		FAKE_VIBE_EXPORT_CONFIG: JSON.stringify({ bypass_tool_permissions: false, enable_auto_approve: false }),
+	});
+	assert.equal(message.stopReason, "stop");
+	assert.equal(logs.filter((line) => line.includes("resolved config carries")).length, 0, "a clean posture is silent");
+});
+
+test("an export without config (pre-session usage errors) skips the posture check (D3)", async (t) => {
+	const logs: string[] = [];
+	t.mock.method(console, "error", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+	const message = await runTurn(t, [USER_ECHO, REPLY("never settles")], [{ role: "user", content: "hello", timestamp: 0 }], { FAKE_VIBE_OUTCOME: "usage_error" }).then((r) => r.message);
+	assert.equal(message.stopReason, "error");
+	assert.equal(message.errorMessage, "usage error");
+	assert.equal(logs.filter((line) => line.includes("resolved config carries")).length, 0, "no config, no check");
+});

@@ -183,14 +183,16 @@ test("containment env reaches the CLI and stays under the LH data dir seam", asy
 	assert.equal(env.VIBE_SESSION_LOGGING__SESSION_PREFIX, "learnharness");
 	assert.equal(env.VIBE_ENABLE_TELEMETRY, "0");
 	assert.equal(env.VIBE_ENABLE_UPDATE_CHECKS, "0");
+	assert.equal(env.VIBE_ENABLE_AUTO_APPROVE, "0", "the yolo safety level is unavailable to our sessions (D3's clamp)");
 	assert.equal(env.NODE_ENV, "test");
 
 	// What the CLI itself recorded agrees with what the harness passed.
 	await calls[0]!.exited;
-	const invocation = calls[0]!.invocation as { env?: { prefix?: string; telemetry?: string; saveDir?: string }; flags?: Record<string, unknown> };
+	const invocation = calls[0]!.invocation as { env?: { prefix?: string; telemetry?: string; saveDir?: string; autoApprove?: string }; flags?: Record<string, unknown> };
 	assert.equal(invocation.env?.prefix, "learnharness");
 	assert.equal(invocation.env?.telemetry, "0");
 	assert.ok(invocation.env?.saveDir?.endsWith("/journals"));
+	assert.equal(invocation.env?.autoApprove, "0", "the CLI saw the clamp too");
 	assert.equal(invocation.flags?.approvalPolicy, "ask");
 });
 

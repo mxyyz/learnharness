@@ -22,6 +22,7 @@
  *   FAKE_VIBE_SCENARIO       scenario file; without it the run is user-echo + reply "FAKE-VIBE-OK"
  *   FAKE_VIBE_OUTCOME        export outcome override: finished | refusal | length | deadline | terminated | aborted | turn_limit | token_limit | price_limit | usage_error | config_error | infrastructure_failure (exit codes per design D5)
  *   FAKE_VIBE_USAGE          export usage override as JSON
+ *   FAKE_VIBE_EXPORT_CONFIG  export config override as JSON (the redacted resolved config the real CLI carries; design D3's verification reads it)
  *   FAKE_VIBE_META           copied session journal: JSON {active_model, input_tokens, output_tokens} — writes --output-dir/session/meta.json with the CLI's context gauge (input + output as the CLI gauges it) and the resolved model (design D2/D4)
  *   FAKE_VIBE_CONTEXT_UNMEASURED  set to "1" to flag the journal's gauge as stale (context_unmeasured, design D2)
  *   FAKE_VIBE_ABORT_MESSAGE message for the aborted outcome knob
@@ -160,6 +161,7 @@ if (process.env.FAKE_VIBE_INVOCATION !== undefined) {
 			prefix: process.env.VIBE_SESSION_LOGGING__SESSION_PREFIX,
 			telemetry: process.env.VIBE_ENABLE_TELEMETRY,
 			updateChecks: process.env.VIBE_ENABLE_UPDATE_CHECKS,
+			autoApprove: process.env.VIBE_ENABLE_AUTO_APPROVE,
 		},
 	}));
 }
@@ -310,9 +312,19 @@ function settle({ outcome, stopReason = null, error = null, exitCode }) {
 	settled = true;
 	if (outputDir) {
 		mkdirSync(outputDir, { recursive: true });
+		const exportConfig = process.env.FAKE_VIBE_EXPORT_CONFIG;
+		let config;
+		if (exportConfig !== undefined) {
+			try {
+				config = JSON.parse(exportConfig);
+			} catch {
+				config = undefined; // a bad knob leaves the config field absent
+			}
+		}
 		writeFileSync(join(outputDir, "export.json"), JSON.stringify({
 			outcome, stop_reason: stopReason, error,
 			session_id: sessionUuid, usage, cost_usd: 0.0, steps,
+			...(config !== undefined ? { config } : {}),
 		}));
 		writeJournalMeta();
 	}

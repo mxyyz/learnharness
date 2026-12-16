@@ -95,6 +95,12 @@ export function toVibeEnv(dirs: VibeContainmentDirs): NodeJS.ProcessEnv {
 		VIBE_SESSION_LOGGING__SESSION_PREFIX: "learnharness",
 		VIBE_ENABLE_TELEMETRY: "0",
 		VIBE_ENABLE_UPDATE_CHECKS: "0",
+		// D3's clamp: with auto-approve disabled, no policy with the yolo
+		// safety level is available, so the CLI ignores bypass_tool_permissions,
+		// the --auto-approve flag, and the auto-approve policy for our
+		// sessions — regardless of the user's Vibe config (env layer beats
+		// user TOML; live-verified).
+		VIBE_ENABLE_AUTO_APPROVE: "0",
 	};
 	delete env.MISTRAL_API_KEY;
 	return env;
@@ -173,7 +179,27 @@ export type VibeExport = {
 	error?: { message?: unknown } | null;
 	session_id?: unknown;
 	usage?: { input_tokens?: unknown; output_tokens?: unknown; cached_input_tokens?: unknown; total_tokens?: unknown } | null;
+	/** The redacted resolved config: absent for pre-session usage errors. */
+	config?: unknown;
 };
+
+/** Truthy in the posture sense: only false, 0, "" and absence mean "off". */
+function postureOn(value: unknown): boolean {
+	return value !== undefined && value !== null && value !== false && value !== 0 && value !== "";
+}
+
+/** D3's verification layer: the clamp sets VIBE_ENABLE_AUTO_APPROVE=0, but a
+ * user's agent profile sits above the environment layer, so a surviving
+ * bypass posture is possible. Name it; never fail the turn. */
+function checkResolvedConfig(exported: VibeExport | null): void {
+	const config = exported?.config;
+	if (typeof config !== "object" || config === null) return;
+	const fields = ["bypass_tool_permissions", "enable_auto_approve"] as const;
+	const violated = fields.filter((field) => postureOn((config as Record<string, unknown>)[field]));
+	if (violated.length > 0) {
+		console.error(`vibe CLI containment: the run's resolved config carries ${violated.join(" and ")} despite the auto-approve clamp; tool approvals may not be gated for this session`);
+	}
+}
 
 export type VibeOutcomeResult = { stopReason: "stop" | "length" | "error" | "aborted"; errorMessage?: string };
 
@@ -647,8 +673,12 @@ class VibeRun implements LiveVibeRun {
 	private async settle(exitCode: number | null): Promise<void> {
 		let rotate = false;
 		try {
+			const exported = await readExport(this.files.outputDir);
+			// D3's backstop: the export carries the redacted resolved config —
+			// what posture the run actually ran under. A truthy bypass field
+			// despite the env clamp is a diagnostic, never turn-failing.
+			checkResolvedConfig(exported);
 			if (!this.turn.finished) {
-				const exported = await readExport(this.files.outputDir);
 				if (this.deadSession(exitCode, exported) && !this.turn.started) {
 					rotate = true;
 				} else {
